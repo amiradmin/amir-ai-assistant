@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+data/raw/*
+!data/raw/.gitkeep
+artifacts/
+models/
+*.keras
+*.h5
+.streamlit/secrets.toml
