@@ -1,7 +1,7 @@
-from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+
 from assistant.data import load_candles
 from assistant.features import make_examples
 from assistant.splits import chronological_split
@@ -36,10 +36,17 @@ def test_reject_invalid_ohlc(tmp_path):
 
 def test_missing_candle_rejected_for_features():
     f = candles()
+    # Remove bar 300; neither trailing features nor forward labels may
+    # span that gap. The earliest later valid example is after 20 new bars.
+    missing = f.loc[300, "time"]
     f = pd.concat([f.iloc[:300], f.iloc[301:]], ignore_index=True)
     examples = make_examples(f)
-    # No example adjacent to a missing candle may depend upon crossing it.
-    gap = f.loc[300, "time"] - pd.Timedelta(minutes=15)
-    around = examples["time"].between(gap-pd.Timedelta(minutes=15*20),
-                                     gap+pd.Timedelta(minutes=15*4))
-    assert not around.any()
+    invalid_start = missing - pd.Timedelta(minutes=4 * 15)
+    invalid_end = missing + pd.Timedelta(minutes=20 * 15)
+    assert not examples["time"].between(invalid_start, invalid_end).any()
+
+
+def test_last_horizon_bars_have_no_labels():
+    f = candles()
+    examples = make_examples(f)
+    assert examples["time"].max() <= f["time"].iloc[-5]
