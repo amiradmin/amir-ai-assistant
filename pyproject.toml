@@ -1,0 +1,8 @@
+[project]
+name = "amir-ai-assistant"
+version = "0.1.0"
+description = "Offline, manual-first trading research assistant"
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
