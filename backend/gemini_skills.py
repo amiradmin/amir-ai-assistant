@@ -14,7 +14,9 @@ def skills(request):
         with connection() as conn:
             row=conn.execute("SELECT created_at,payload FROM gemini_skill_reports ORDER BY created_at DESC LIMIT 1").fetchone()
             if request.method=="GET":
-                return Response(dict(row[1],created_at=row[0].isoformat()) if row else {"reason":"NO_REPORT"})
+                attempt=conn.execute("SELECT attempted_at FROM gemini_skill_attempt WHERE id=1").fetchone()
+                retry=max(0,1800-int((datetime.now(timezone.utc)-attempt[0]).total_seconds())) if attempt else 0
+                return Response(dict(row[1],created_at=row[0].isoformat(),retry_after=retry) if row else {"reason":"NO_REPORT","retry_after":retry})
             if request.content_type!="application/json":return Response({"reason":"JSON_REQUIRED"},status=415)
             if not conn.execute("SELECT pg_try_advisory_xact_lock(847124)").fetchone()[0]:return Response({"reason":"RUNNING"},status=409)
             now=datetime.now(timezone.utc)
@@ -35,3 +37,12 @@ def skills(request):
     except Exception as exc:
         logging.getLogger(__name__).warning("Skill report failed: %s",type(exc).__name__)
         return Response({"reason":"SKILL_REPORT_UNAVAILABLE"},status=503)
+
+@api_view(["GET"])
+def skill_history(request):
+    try:
+        with connection() as conn:
+            rows=conn.execute("SELECT created_at,payload FROM gemini_skill_reports ORDER BY created_at DESC LIMIT 20").fetchall()
+        return Response({"reports":[dict(payload,created_at=stamp.isoformat()) for stamp,payload in rows]})
+    except Exception:
+        return Response({"reason":"HISTORY_UNAVAILABLE"},status=503)

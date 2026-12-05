@@ -9,3 +9,6 @@ urlpatterns += [path("ea/telemetry",telemetry),path("account",account)]
 
 from .gemini_skills import skills
 urlpatterns += [path("gemini/skills",skills)]
+
+from .gemini_skills import skill_history
+urlpatterns += [path("gemini/skills/history",skill_history)]

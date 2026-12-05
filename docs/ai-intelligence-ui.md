@@ -1,0 +1,1 @@
+AI Intelligence page reads GET /gemini/skills and /gemini/skills/history. Manual POST only. Server cooldown is authoritative; browser countdown is informational. Latest 20 reports are read-only. No schema changes. Staleness is recalculated from snapshot timestamps. No execution.
