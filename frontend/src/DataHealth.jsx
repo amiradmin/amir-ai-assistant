@@ -101,31 +101,60 @@ function History({gaps = false}) {
   </section>;
 }
 
+const recoveryLabels = {
+  MARKET_CLOSED: 'Market closed', RECOVERING: 'Recovering', OFFSET_UNVERIFIED: 'UTC offset unverified',
+  LIVE_READY: 'Live ready', OFFLINE: 'Offline',
+};
+
+function duration(seconds) {
+  if (seconds == null) return '—';
+  const unit = Math.floor(seconds / 60);
+  return unit ? `${unit}m ${seconds % 60}s` : `${seconds}s`;
+}
+
 function Recovery({recovery}) {
   if (!recovery) return null;
   const frames = recovery.timeframes ?? {};
+  const system = recovery.system;
+  const heartbeat = system?.heartbeat;
   return <section className="panel">
     <div className="heading"><h2>Startup recovery</h2>
-      <span className={recovery.ready ? 'green' : 'intel-warn'}>{label(recovery.state)}</span></div>
+      <span className={recovery.ready ? 'green' : 'intel-warn'}>
+        {recoveryLabels[recovery.state] ?? label(recovery.state)}</span></div>
+    {recovery.blocking_reason && <p role="status">Analysis blocked · {label(recovery.blocking_reason)}</p>}
     <dl className="health-times">
       <div><dt>MT5 connection</dt><dd>{label(recovery.connection)}</dd></div>
       <div><dt>Last contact</dt><dd>{utc(recovery.last_contact)}</dd></div>
       <div><dt>Last successful synchronization</dt><dd>{utc(recovery.last_successful_sync)}</dd></div>
-      <div><dt>Analysis gate</dt><dd>{recovery.ready ? 'Research ready' : 'Blocked'}</dd></div>
+      <div><dt>Broker schedule</dt><dd>{recovery.market_closed ? 'Scheduled closure' : '—'}</dd></div>
+      {recovery.scheduled_reopen_utc && <div><dt>Scheduled reopening</dt><dd>{utc(recovery.scheduled_reopen_utc)}</dd></div>}
+      <div><dt>UTC verification</dt><dd>{label(recovery.utc_clock?.status)}
+        {recovery.utc_clock?.offset_minutes && ` · +${recovery.utc_clock.offset_minutes} min`}</dd></div>
+      <div><dt>System heartbeat</dt><dd>{utc(heartbeat?.last_heartbeat)}{heartbeat?.stale && ' · Stale'}</dd></div>
+      <div><dt>Worker start</dt><dd>{utc(heartbeat?.started_at)}</dd></div>
+      <div><dt>Last recorded downtime</dt><dd>{duration(system?.recent_downtime?.[0]?.downtime_seconds)}</dd></div>
     </dl>
     {Object.keys(frames).length > 0 && <Table columns={['Timeframe', 'Progress', 'Next open', 'Target open',
       'Last verified candle', 'Staged', 'Missing active', 'Unresolved', 'Unavailable pages', 'Verified closure slots']}>
       {Object.entries(frames).map(([tf, row]) => <tr key={tf}><td>{tf}</td>
-        <td>{row.caught_up ? 'Scanned' : row.target_open ? 'Pending' : 'Offset unverified'}
+        <td>{row.caught_up ? 'Scanned' : row.target_open ? 'Pending' : recovery.market_closed ? 'Market closed' : 'Offset unverified'}
           {tf === 'H4' && <small>Broker grid</small>}</td>
         <td>{utc(row.next_open)}</td><td>{utc(row.target_open)}</td><td>{utc(row.last_verified_candle)}</td>
-        <td>{number(row.recovered)}</td><td>{number(row.missing)}</td><td>{number(row.unresolved)}</td>
+        <td>{number(row.recovered)}</td><td>{number(row.missing)}</td><td>{number(row.unresolved)}
+          {row.gap_ranges?.length > 0 && <details><summary>Recent ranges</summary>
+            {row.gap_ranges.map(gap => <small key={gap.start}>{utc(gap.start)} → {utc(gap.end)} · {label(gap.reason)}</small>)}</details>}</td>
         <td>{number(row.unavailable_pages)}</td><td>{number(row.closures)}</td></tr>)}
     </Table>}
+    {system?.recent_downtime?.length > 0 && <details>
+      <summary>System downtime history</summary>
+      {system.recent_downtime.map(event => <p key={event.started_at}>
+        {label(event.interruption)} · {duration(event.downtime_seconds)} estimated · restarted {utc(event.started_at)}
+      </p>)}
+    </details>}
     {recovery.recent_interruptions?.length > 0 && <details>
-      <summary>Recent interruptions</summary>
+      <summary>MT5 and transport history</summary>
       {recovery.recent_interruptions.map(event => <p key={`${event.observed_at}-${event.kind}`}>
-        {label(event.kind)} · last seen {utc(event.started_at)} · detected {utc(event.observed_at)}
+        {label(event.kind)} · {duration(event.duration_seconds)} between observations · detected {utc(event.observed_at)}
       </p>)}
     </details>}
   </section>;

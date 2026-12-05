@@ -1,5 +1,5 @@
 #property strict
-#property version "4.00"
+#property version "4.10"
 // Telemetry and dry-run historical recovery. No trading functions.
 input string BaseUrl="http://127.0.0.1:8030";
 input string CollectorToken="";
@@ -135,8 +135,13 @@ void Recovery(){
    bool connected=(bool)TerminalInfoInteger(TERMINAL_CONNECTED);
    string peer="{\"server\":"+J(server)+",\"symbol\":"+J(_Symbol)+
                ",\"connected\":"+(connected?"true":"false");
+   string heartbeat=peer;
+   MqlTick sample={};
+   if(connected && SymbolInfoTick(_Symbol,sample) && sample.time_msc>0)
+      heartbeat+=",\"tick\":{\"server_msc\":"+(string)sample.time_msc+
+                 ",\"bid\":"+N(sample.bid)+",\"ask\":"+N(sample.ask)+"}";
    string request;
-   int status=RecoveryPost("/ea/recovery/next",peer+"}",request);
+   int status=RecoveryPost("/ea/recovery/next",heartbeat+"}",request);
    if(status!=200 || !connected)return;
 
    string fields[];

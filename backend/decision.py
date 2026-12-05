@@ -9,7 +9,7 @@ from assistant.data_repair.utc_normalizer import MINUTES
 from assistant.decision import evaluate
 from assistant.recovery import NATIVE_SOURCE, offset_at, utc_end
 from assistant.timescale_store import connection, fetch_bars
-from .recovery import periods, snapshot
+from .recovery import effective_periods, snapshot
 from .recovery_store import DECISION_TFS, analysis_bars
 
 
@@ -20,7 +20,7 @@ def decision(request):
         recovery = snapshot(conn)
         staged = {}
         if recovery["ready"]:
-            approved = periods()
+            approved = effective_periods(conn)
             for tf in DECISION_TFS:
                 minutes = MINUTES[tf]
                 staged[tf] = [row for row in analysis_bars(conn, tf)
@@ -47,6 +47,6 @@ def decision(request):
     result = evaluate(frames if recovery["ready"] else {}, account, datetime.now(timezone.utc).timestamp(), news,
                       bar_sources=("ea_utc", NATIVE_SOURCE))
     result["checks"].insert(0, {"name": "Recovery readiness", "passed": recovery["ready"],
-                                "detail": recovery["state"].replace("_", " ")})
+                                "detail": recovery.get("blocking_reason") or recovery["state"].replace("_", " ").lower()})
     result["recovery_state"] = recovery["state"]
     return Response(result)

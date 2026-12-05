@@ -3,18 +3,18 @@ import hashlib
 import json
 from collections import defaultdict
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from assistant.data_repair.offset_registry import SYMBOL, UTC
+from assistant.data_repair.offset_registry import OffsetPeriod, SYMBOL, UTC
 from assistant.data_repair.reference_archive import aggregate
 from assistant.data_repair.utc_normalizer import MINUTES
 from assistant.data_repair.validator import matches
+from assistant.system_heartbeat import snapshot as system_snapshot, boot_id
 from assistant.recovery import (
     HEARTBEAT, NATIVE_SOURCE, PAGE_BARS, SETTLE, Page, bootstrap, compare_original,
-    floor_grid, next_page, normalize_page, offset_at, page_coverage, target_open, utc_end,
+    coverage_with_ranges, floor_grid, next_page, normalize_page, offset_at, utc_end,
 )
 
 SCHEMA = """
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS recovery_pages (
     offset_evidence text NOT NULL, recovered int NOT NULL, missing int NOT NULL,
     unresolved int NOT NULL, closures int NOT NULL, history_available boolean NOT NULL, PRIMARY KEY(timeframe,start_open,end_open)
 );
+ALTER TABLE recovery_pages ADD COLUMN IF NOT EXISTS gap_ranges jsonb NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS recovery_pages_retry ON recovery_pages(received_at)
     WHERE missing + unresolved > 0;
 CREATE TABLE IF NOT EXISTS recovery_conflicts (
@@ -57,13 +58,6 @@ DECISION_TFS = ("H1", "M15", "M5")
 
 def db_now(conn):
     return conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-
-
-def boot_id():
-    try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except OSError:
-        return None
 
 
 def lock_peer(conn):
@@ -206,8 +200,8 @@ def stage(conn, page, originals, now, calendar):
             )
     witnessed = set(canonical)
     witnessed.update(t for t, prices in minute_buckets.items() if prices)
-    missing, unresolved, closures = page_coverage(page, staged, calendar, witnessed, conflict)
-    return len(staged.keys() - conflict), missing, unresolved, closures, max(staged.keys() - conflict, default=None)
+    missing, unresolved, closures, ranges = coverage_with_ranges(page, staged, calendar, witnessed, conflict)
+    return len(staged.keys() - conflict), missing, unresolved, closures, ranges, max(staged.keys() - conflict, default=None)
 
 
 def digest_bars(bars):
@@ -234,15 +228,16 @@ def submit(conn, peer, data, now, periods, calendar):
             return "duplicate"
         raise ValueError("This page was not requested")
     originals = normalize_page(page, data["bars"])
-    count, missing, unresolved, closures, last_verified = stage(conn, page, originals, now, calendar)
+    count, missing, unresolved, closures, ranges, last_verified = stage(conn, page, originals, now, calendar)
     conn.execute(
-        """INSERT INTO recovery_pages VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """INSERT INTO recovery_pages VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT(timeframe,start_open,end_open) DO UPDATE SET
                digest=EXCLUDED.digest, received_at=EXCLUDED.received_at, offset_minutes=EXCLUDED.offset_minutes,
                offset_evidence=EXCLUDED.offset_evidence, recovered=EXCLUDED.recovered, missing=EXCLUDED.missing,
-               unresolved=EXCLUDED.unresolved, closures=EXCLUDED.closures,history_available=EXCLUDED.history_available""",
+               unresolved=EXCLUDED.unresolved, closures=EXCLUDED.closures,history_available=EXCLUDED.history_available,
+               gap_ranges=EXCLUDED.gap_ranges""",
         (tf, start, end, digest, now, period.minutes, period.evidence, count, missing, unresolved, closures,
-         data["history_available"]),
+         data["history_available"], Jsonb(ranges)),
     )
     conn.execute(
         """UPDATE recovery_cursor SET next_open=greatest(next_open,%s),
@@ -253,9 +248,9 @@ def submit(conn, peer, data, now, periods, calendar):
     return "staged"
 
 
-def status(conn, periods, now=None):
+def status(conn, periods, now=None, window=None, clock=None, reviewed_reopen=None):
     conn.row_factory = dict_row
-    default = {"state": "not_started", "connection": "waiting_for_mt5", "ready": False,
+    default = {"state": "OFFLINE", "blocking_reason": "waiting_for_mt5", "connection": "waiting_for_mt5", "ready": False,
                "dry_run": True, "timeframes": {}, "last_successful_sync": None, "scan_complete": False}
     if not conn.execute("SELECT to_regclass('recovery_peer') AS table_name").fetchone()["table_name"]:
         return default
@@ -268,15 +263,31 @@ def status(conn, periods, now=None):
                   count(*) FILTER (WHERE NOT history_available AND missing+unresolved>0) AS unavailable_pages
            FROM recovery_pages GROUP BY timeframe"""
     )}
+    clock = clock or {}
+    confirmed = clock.get("last_confirmed")
+    live_fresh = (confirmed is not None and clock.get("reason") == "verified"
+                  and timedelta() <= now - confirmed <= HEARTBEAT)
+    current = offset_at(periods, now - SETTLE)
+    # A fresh point proves the current offset for reporting and calculating the
+    # desired target. Only the persisted, fully observed minutes can be paged.
+    if current is None and live_fresh:
+        current = OffsetPeriod(now, now, clock["sample_offset"], "live_verified", "Fresh live clock point")
+    latest_verified_end = max((utc_end(p) for p in periods), default=None)
     frames = {}
     for tf in MINUTES:
         row = rows.get(tf, {})
-        end = target_open(now, tf, periods)
+        end = floor_grid(now - SETTLE, tf, current) if current else None
         start = row.get("next_open")
         last = row.get("last_verified_candle")
         values = {k: 0 for k in ("recovered", "missing", "unresolved", "closures", "unavailable_pages")}
         values.update({k: int(v) for k, v in totals.get(tf, {}).items() if k != "timeframe"})
-        frames[tf] = {**values, "next_open": start, "target_open": end, "last_verified_candle": last,
+        gap_rows = conn.execute(
+            """SELECT slot FROM recovery_pages p CROSS JOIN LATERAL
+                    jsonb_array_elements(coalesce(to_jsonb(p)->'gap_ranges','[]')) AS slot
+               WHERE timeframe=%s AND missing + unresolved > 0
+               ORDER BY start_open DESC LIMIT 5""", (tf,),
+        ) if values["missing"] or values["unresolved"] else []
+        frames[tf] = {**values, "gap_ranges": [gap["slot"] for gap in gap_rows], "next_open": start, "target_open": end, "last_verified_candle": last,
                       "caught_up": end is not None and start is not None and start >= end,
                       "fresh": end is not None and last is not None and last >= end - timedelta(minutes=MINUTES[tf])}
     last_contact = peer["last_contact"]
@@ -286,28 +297,49 @@ def status(conn, periods, now=None):
     unresolved = any(row["missing"] or row["unresolved"] for row in frames.values())
     scanned = all(r["caught_up"] for r in frames.values())
     synced = scanned and not unresolved and connection == "connected"
-    usable = synced and all(frames[tf]["fresh"] for tf in DECISION_TFS)
+    closed = bool(reviewed_reopen or (window and window.close <= now < window.reopen
+                  and not (live_fresh and confirmed >= window.close)))
+    system = system_snapshot(conn, now)
     if connection != "connected":
-        state = "offline"
-    elif offset_at(periods, now - SETTLE) is None:
-        state = "offset_unverified"
-    elif any(r["next_open"] and not r["caught_up"] and not next_page(tf, r["next_open"], now, periods)
-             for tf, r in frames.items()):
-        state = "historical_offset_or_grid_unverified"
+        state, reason = "OFFLINE", connection
+    elif (system.get("heartbeat") or {}).get("stale"):
+        state, reason = "OFFLINE", "system_heartbeat_stale"
+    elif closed:
+        state, reason = "MARKET_CLOSED", "reviewed_broker_closure" if reviewed_reopen else "broker_weekend_schedule"
+    elif clock.get("reason") == "live_tick_conflicts_with_reviewed_offset":
+        state, reason = "OFFSET_UNVERIFIED", clock["reason"]
+    elif current is None or (current.status == "live_verified" and not live_fresh):
+        state, reason = "OFFSET_UNVERIFIED", clock.get("reason") or "historical_offset_not_reviewed"
+        if reason == "verified":
+            reason = "waiting_for_fresh_ticks_or_reviewed_history"
+    elif any(r["next_open"] and not r["caught_up"]
+             and not (r["next_open"] == latest_verified_end and now - latest_verified_end <= 2 * HEARTBEAT)
+             and not next_page(tf, r["next_open"], now, periods) for tf, r in frames.items()):
+        state, reason = "OFFSET_UNVERIFIED", "historical_offset_or_grid_gap"
     elif not scanned:
-        state = "recovering"
+        state, reason = "RECOVERING", "pending_backfill_pages"
     elif unresolved:
-        state = "coverage_unresolved"
+        state, reason = "RECOVERING", "unresolved_candle_coverage"
+    elif not all(frames[tf]["fresh"] for tf in DECISION_TFS):
+        state, reason = "RECOVERING", "waiting_for_fresh_closed_candles"
     else:
-        state = "ready" if usable else "market_data_stale"
-    return {**default, "state": state, "connection": connection, "ready": usable, "scan_complete": synced,
+        state, reason = "LIVE_READY", None
+    return {**default, "state": state, "connection": connection, "ready": state == "LIVE_READY",
+            "scan_complete": synced and state not in ("OFFLINE", "MARKET_CLOSED", "OFFSET_UNVERIFIED"),
+            "blocking_reason": reason, "market_closed": closed,
+            "scheduled_reopen_utc": reviewed_reopen or (window.reopen if window else None),
+            "utc_clock": {"status": clock.get("reason"), "last_confirmed": confirmed,
+                          "offset_minutes": current.minutes if current else None},
             "last_contact": last_contact, "last_successful_sync": peer["last_sync"], "timeframes": frames,
+            "system": system,
             "recent_interruptions": list(conn.execute(
-                "SELECT started_at,observed_at,kind FROM recovery_events ORDER BY id DESC LIMIT 5"))}
+                """SELECT started_at,observed_at,kind,
+                          floor(extract(epoch FROM observed_at-started_at))::bigint AS duration_seconds
+                   FROM recovery_events ORDER BY id DESC LIMIT 5"""))}
 
 
-def update_sync(conn, periods, now):
-    if status(conn, periods, now)["scan_complete"]:
+def update_sync(conn, periods, now, window=None, clock=None, reviewed_reopen=None):
+    if status(conn, periods, now, window, clock, reviewed_reopen)["scan_complete"]:
         conn.execute("UPDATE recovery_peer SET last_sync=%s WHERE id=1", (now,))
 
 

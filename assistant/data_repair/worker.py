@@ -6,11 +6,14 @@ import hashlib
 import json
 import logging
 import os
+import signal
+from threading import Event, Thread
 import time
 
 from psycopg.types.json import Jsonb
 
 from assistant.timescale_store import connection
+from assistant.system_heartbeat import run as system_heartbeat
 from .backfill_engine import evaluate
 from .gap_detector import detect_gap
 from .offset_registry import VERSION
@@ -293,17 +296,25 @@ def main():
         return
     logging.basicConfig(level=logging.INFO)
     LOG.info("Starting dry-run worker for %s on %s", SYMBOL, BROKER)
-    while True:
-        started = time.monotonic()
-        try:
-            run_once(probe, gaps, audit)
-        except Exception:
-            LOG.exception("Data repair cycle failed")
-            if args.once:
-                raise
-        if args.once:
-            return
-        time.sleep(max(0, min(probe, gaps, audit) - (time.monotonic() - started)))
+    if args.once:
+        run_once(probe, gaps, audit)
+        return
+    stop = Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    heartbeat = Thread(target=system_heartbeat, args=(stop,), name="system-heartbeat", daemon=True)
+    heartbeat.start()
+    try:
+        while not stop.is_set():
+            started = time.monotonic()
+            try:
+                run_once(probe, gaps, audit)
+            except Exception:
+                LOG.exception("Data repair cycle failed")
+            stop.wait(max(0, min(probe, gaps, audit) - (time.monotonic() - started)))
+    finally:
+        stop.set()
+        heartbeat.join(timeout=8)
 
 
 if __name__ == "__main__":

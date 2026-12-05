@@ -137,25 +137,40 @@ def normalize_page(page, bars):
     return result
 
 
-def page_coverage(page, observed, calendar, witnessed=(), conflicts=()):
+def coverage_with_ranges(page, observed, calendar, witnessed=(), conflicts=()):
     """Absence proves neither scheduled closure nor data loss."""
     active, unknown, closures = 0, 0, 0
+    ranges = []
     witnessed, conflicts = set(witnessed), set(conflicts)
     stamp = page.start
     minutes = MINUTES[page.timeframe]
     while stamp < page.end:
         states = {calendar.state(stamp + i * M1) for i in range(minutes)}
+        label = None
         if stamp in conflicts or (stamp in observed and states == {"closed"}):
             unknown += 1
+            label = "conflicting_evidence"
         elif stamp not in observed:
             if "active" in states or stamp in witnessed:
                 active += 1
+                label = "missing_active_candle"
             elif states == {"closed"}:
                 closures += 1
             else:
                 unknown += 1
+                label = "unknown_session_coverage"
+        if label:
+            end = (stamp + page.step).isoformat()
+            if ranges and ranges[-1]["reason"] == label and ranges[-1]["end"] == stamp.isoformat():
+                ranges[-1]["end"] = end
+            else:
+                ranges.append({"start": stamp.isoformat(), "end": end, "reason": label})
         stamp += page.step
-    return active, unknown, closures
+    return active, unknown, closures, ranges
+
+
+def page_coverage(page, observed, calendar, witnessed=(), conflicts=()):
+    return coverage_with_ranges(page, observed, calendar, witnessed, conflicts)[:3]
 
 
 def compare_original(first, second):

@@ -16,3 +16,6 @@
 .data-health details { margin-top: 6px; min-width: 13rem; }
 .data-health summary { cursor: pointer; color: #aab7ca; }
 .data-health details div { margin-top: 6px; }
+
+.terminal-header { height: auto; min-height: 64px; flex-wrap: wrap; }
+.terminal-header nav { flex: 1 1 36rem; min-width: 0; flex-wrap: wrap; }
