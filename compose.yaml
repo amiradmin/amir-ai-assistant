@@ -30,10 +30,12 @@ services:
     restart: unless-stopped
   market-api:
     <<: *common
-    command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2"]
+    command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2 --timeout 60"]
     environment:
       HOME: /tmp
       AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.1-flash-lite}"
       PGHOST: timescaledb
       PGPORT: "5432"
       PGDATABASE: amir
