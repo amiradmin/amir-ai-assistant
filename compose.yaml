@@ -36,6 +36,7 @@ services:
       AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.1-flash-lite}"
+      AMIR_UTC_COLLECTOR_ENABLED: "${AMIR_UTC_COLLECTOR_ENABLED:-0}"
       PGHOST: timescaledb
       PGPORT: "5432"
       PGDATABASE: amir

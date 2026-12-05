@@ -21,6 +21,8 @@ class BarSerializer(serializers.Serializer):
 
 @api_view(["POST"])
 def ingest(request):
+    if os.getenv("AMIR_UTC_COLLECTOR_ENABLED","0")!="1":
+        return Response({"detail":"Collector disabled pending UTC verification"},status=503)
     token=os.getenv("AMIR_COLLECTOR_TOKEN","")
     if not token or not secrets.compare_digest(token,request.headers.get("X-Collector-Token","")):
         return Response({"detail":"Unauthorized"},status=401)
@@ -44,7 +46,7 @@ def market(request):
         return Response({"detail":str(exc)},status=422)
     with store.connection() as conn:
         bars=store.fetch_bars(conn,symbol,timeframe,limit)
-    return Response({"symbol":symbol,"timeframe":timeframe,"source":"MT5_CLOSED_BARS","bars":bars})
+    return Response({"symbol":symbol,"timeframe":timeframe,"source":"STORED_CLOSED_BARS","bars":bars})
 
 @api_view(["GET"])
 def health(request):
