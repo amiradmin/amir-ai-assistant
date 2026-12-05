@@ -10,3 +10,6 @@ models/
 *.keras
 *.h5
 .streamlit/secrets.toml
+
+# Private market collector data
+data/*.sqlite3*
