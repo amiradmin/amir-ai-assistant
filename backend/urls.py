@@ -18,3 +18,11 @@ urlpatterns += [path("decision",decision)]
 
 from .probe import probe,probe_status
 urlpatterns += [path("ea/probe",probe),path("ea/probe/status",probe_status)]
+
+from . import data_health
+urlpatterns += [
+    path("data-health", data_health.summary),
+    path("data-health/gaps", data_health.gaps),
+    path("data-health/repairs", data_health.repairs),
+    path("data-health/worker", data_health.worker),
+]

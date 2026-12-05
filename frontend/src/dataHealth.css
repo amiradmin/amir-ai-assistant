@@ -1,0 +1,15 @@
+.data-health { display: grid; gap: 16px; }
+.data-health .cards { margin-bottom: 0; }
+.data-health .metric strong { font-size: 22px; overflow-wrap: anywhere; }
+.health-table { overflow-x: auto; }
+.health-table th, .health-table td { min-width: 90px; }
+.health-times { display: flex; flex-wrap: wrap; gap: 16px 32px; }
+.health-times dt { color: #aab7ca; font-size: 12px; }
+.health-times dd { margin: 5px 0 0; }
+.health-pagination { margin-top: 16px; }
+.health-pagination button:disabled { opacity: .45; cursor: default; }
+.data-health select { background: #0b111c; color: #e5eaf2; border: 1px solid #303d50; border-radius: 6px; padding: 8px; }
+@media (max-width: 1200px) {
+  .terminal-header { height: auto; min-height: 64px; flex-wrap: wrap; gap: 12px; }
+  .terminal-header nav { flex-wrap: wrap; }
+}
