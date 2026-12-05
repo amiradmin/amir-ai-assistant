@@ -1,1 +1,1 @@
-Describe trend, range or uncertainty using supplied indicators. A heuristic is not a validated forecast. Do not assign probabilities or recommend trades.
+Distinguish strict indicators from provisional observed-bar indicators across unverified gaps. Never treat provisional evidence as validated continuity. Use ADX and ATR percentile only as descriptive heuristics; stale data describes historical conditions. No forecasts or trades.

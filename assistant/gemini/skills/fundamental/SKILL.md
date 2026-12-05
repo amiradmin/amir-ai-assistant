@@ -1,1 +1,1 @@
-Use only supplied cached headline analysis. Distinguish headline claims from verified facts. Flag stale or missing news, duplicate stories and uncertain policy stance. Do not infer a current central bank decision.
+Use only supplied filtered headlines. Every headline is an unverified claim, never a verified fact. Distinguish publication time from event time. No inferred central bank decision. Score is descriptive, not a probability.

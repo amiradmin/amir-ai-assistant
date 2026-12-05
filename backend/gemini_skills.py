@@ -5,7 +5,8 @@ from psycopg.types.json import Jsonb
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
-from assistant.gemini.engine import indicators,analyze
+from assistant.gemini.engine import analyze
+from assistant.gemini.evidence import technical_evidence,fundamental_evidence
 
 @api_view(["GET","POST"])
 def skills(request):
@@ -23,10 +24,8 @@ def skills(request):
             news=conn.execute("SELECT created_at,payload FROM sentiment_history ORDER BY created_at DESC LIMIT 1").fetchone()
             fundamental={"status":"NO_NEWS"}
             if news:
-                fundamental={"created_at":news[0].isoformat(),"stale":(now-news[0]).total_seconds()>7200,
-                    "headlines":[{"title":h["title"],"published":h["published"],"score":h["score"]} for h in news[1]["headlines"]],
-                    "summary":news[1]["summary"],"score":news[1]["score"]}
-            evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:indicators(fetch_bars(conn,"XAUUSD_l",tf,500),m,now) for tf,m in (("M15",15),("H1",60),("H4",240))}}
+                fundamental=fundamental_evidence(news[1],news[0],now)
+            evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:technical_evidence(fetch_bars(conn,"XAUUSD_l",tf,500),m,now) for tf,m in (("M15",15),("H1",60),("H4",240))}}
             conn.execute("INSERT INTO gemini_skill_attempt VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
         report=analyze(evidence)
         with connection() as conn:
