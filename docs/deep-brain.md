@@ -1,0 +1,4 @@
+# Experimental gold brain
+Inspired by https://github.com/arshchawla21/deep-learning-trading-bot scripts/model.py: three 100-unit dense layers, dropout .3, three snapshots of seven features. Original implementation, no upstream code or weights copied. Uses normalized finite-window indicators, three-class 60-minute target, chronological fit/early stopping/calibration partitions, sealed final holdout. EMA is a truncated 32-bar approximation, not EMA200. Calibration partition metrics are not independent. No cost simulation or validated signals yet. Inference is read-only and always WAIT, rejects stale candles and gaps.
+Train: docker compose --profile research run --rm trainer python -m assistant.deep_brain --csv data/raw/XAUUSD_M15.csv
+API: GET /prediction. React AI Signals displays experimental probabilities. Do not retrain into an existing artifact directory. To evaluate another revision use a separate output directory. Runtime testing pending.
