@@ -35,7 +35,7 @@ def run(apply=False):
     ea=[]
     for r in raw:
         t=datetime.fromtimestamp(r[2],timezone.utc)
-        if not datetime(2026,11,26,tzinfo=timezone.utc)<=t<datetime(2026,12,6,tzinfo=timezone.utc):
+        if not datetime(2026,10,29,tzinfo=timezone.utc)<=t<datetime(2026,12,6,tzinfo=timezone.utc):
             raise ValueError("Outside verified winter correction window")
         ea.append((*r[:2],t-timedelta(hours=2),*r[3:]))
     history={}
