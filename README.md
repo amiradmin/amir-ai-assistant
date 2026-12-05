@@ -1,6 +1,6 @@
 # Amir AI Trading Assistant
 
-A **manual, research-first** XAUUSD decision-support application built independently from Ramon. No broker connection, credentials, or order execution.
+A **manual, research-first** XAUUSD decision-support application built independently from Ramon. Local read-only MT5 candle collector; no broker credentials or order execution.
 
 ## Initial scope
 - Symbol: XAUUSD (historical OHLCV CSV)
@@ -11,7 +11,11 @@ A **manual, research-first** XAUUSD decision-support application built independe
 - Offline Streamlit dashboard for exploring data and saved evaluation reports
 - No signals advertised as profitable until independently validated, with costs and realistic execution
 
-## Quick start (Ubuntu, Python 3.11 or 3.12)
+## Docker quick start (recommended)
+
+See [Docker setup](docs/docker.md) for initialization, persistent data, tests and on-demand training. The API and dashboard bind to localhost only.
+
+## Optional native Python setup (Ubuntu, Python 3.11 or 3.12)
 ```bash
 git clone https://github.com/amiradmin/amir-ai-assistant.git
 cd amir-ai-assistant
@@ -40,7 +44,7 @@ The training command creates a model, feature normalization embedded in the mode
 
 ## Design boundaries
 1. Entire project independent from Ramon. No legacy strategy workers, EA commands or risk configuration.
-2. First iteration **offline**. No live MT5 API connection or automatic orders.
+2. Offline training and a local read-only MT5 candle ingestion prototype. No automatic orders.
 3. No future-derived feature leakage. Feature statistics and normalizer are fitted on train only.
 4. Holdout test results are descriptive; use repeated forward tests before any claims of profitability.
 5. The predictor uses only closed candles. During real-world use, no prediction is a trade instruction.
