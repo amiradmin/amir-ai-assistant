@@ -4,14 +4,17 @@ from psycopg.rows import dict_row
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from assistant.data_repair.utc_normalizer import BROKER, SYMBOL
+from assistant.data_repair.offset_registry import BROKER, SYMBOL, status as offset_status
 from assistant.data_repair.worker import interval
 from assistant.timescale_store import connection
 
 VERDICTS = {
     "pending": ("pending_missing", "verified_h4_candidate"),
-    "conflicts": ("conflicting_ohlc", "conflicting_probe_prices"),
-    "matches": ("historical_match", "partial_m1_match", "verified_h4_candidate"),
+    "conflicts": ("conflicting_ohlc", "conflicting_probe_prices", "partial_m1_mismatch"),
+    "matches": ("historical_match", "verified_corrected_reference", "partial_m1_match", "verified_h4_candidate"),
+    "rejected": ("unverified_reference", "unverified_offset", "partial_m1_match", "partial_m1_mismatch",
+                 "insufficient_m1", "misaligned_timestamp", "invalid_ohlc", "not_closed",
+                 "conflicting_ohlc", "conflicting_probe_prices"),
 }
 
 
@@ -30,8 +33,10 @@ def worker_status(conn):
     ttl = max(300, interval("DATA_REPAIR_PROBE_SECONDS", 60) * 3)
     row = conn.execute(
         """SELECT heartbeat,status,probe_status,probe_received_at,last_sync,last_gap_scan,last_audit,
+                  to_jsonb(w)->>'archive_status' AS archive_status,
+                  to_jsonb(w)->>'engine_version' AS engine_version,
                   clock_timestamp()-heartbeat > make_interval(secs => %s) AS heartbeat_stale
-           FROM data_repair_worker WHERE id=1""", (ttl,),
+           FROM data_repair_worker AS w WHERE id=1""", (ttl,),
     ).fetchone()
     return {**(row or {"status": "not_started"}), "dry_run": True}
 
@@ -49,7 +54,7 @@ def summary(request):
         read_only(conn)
         status = worker_status(conn)
         result = {"symbol": SYMBOL, "broker": BROKER, "worker": status, "total_stored": None,
-                  "timeframes": {}, "recent": {}, "evidence": {}}
+                  "timeframes": {}, "recent": {}, "evidence": {}, "dst": offset_status()}
         if exists(conn, "data_repair_audits"):
             for scope, key in (("historical", "timeframes"), ("recent", "recent")):
                 audit = conn.execute(
@@ -83,8 +88,11 @@ def history(request, table, columns, filters=None):
         read_only(conn)
         if not exists(conn, table):
             return Response({"items": [], "next_before": None})
-        query = sql.SQL("SELECT {} FROM {} WHERE id < %s").format(
-            sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table),
+        query = sql.SQL("SELECT {} FROM {} AS history_row WHERE id < %s").format(
+            sql.SQL(", ").join(
+                sql.SQL("to_jsonb(history_row)->'details' AS details") if column == "gap_details"
+                else sql.Identifier(column) for column in columns
+            ), sql.Identifier(table),
         )
         params = [before]
         if mode != "all":
@@ -97,7 +105,7 @@ def history(request, table, columns, filters=None):
 @api_view(["GET"])
 def gaps(request):
     return history(request, "data_repair_gaps",
-                   ("id", "timeframe", "start_time", "end_time", "missing", "classification", "first_seen", "last_seen"))
+                   ("id", "timeframe", "start_time", "end_time", "missing", "classification", "first_seen", "last_seen", "gap_details"))
 
 
 @api_view(["GET"])

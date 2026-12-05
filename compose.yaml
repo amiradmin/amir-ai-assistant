@@ -57,7 +57,8 @@ services:
   data-repair-worker:
     <<: *common
     command: ["python", "-m", "assistant.data_repair.worker"]
-    volumes: []
+    volumes:
+      - ./data/raw:/repair-reference:ro
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cpus: 0.5
@@ -71,6 +72,8 @@ services:
       PGUSER: amir
       PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       DATA_REPAIR_DRY_RUN: "1"
+      DATA_REPAIR_NATIVE_ARCHIVE: "${DATA_REPAIR_NATIVE_ARCHIVE:-/repair-reference/total_XAUUSD_l_M1_202402070358_202612042358.csv}"
+      DATA_REPAIR_SESSION_EVIDENCE: "${DATA_REPAIR_SESSION_EVIDENCE:-}"
       DATA_REPAIR_PROBE_SECONDS: "${DATA_REPAIR_PROBE_SECONDS:-60}"
       DATA_REPAIR_GAP_SECONDS: "${DATA_REPAIR_GAP_SECONDS:-300}"
       DATA_REPAIR_AUDIT_SECONDS: "${DATA_REPAIR_AUDIT_SECONDS:-86400}"

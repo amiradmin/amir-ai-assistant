@@ -6,7 +6,7 @@ import pytest
 from psycopg.types.json import Jsonb
 from django.test import Client
 
-from assistant.data_repair.worker import LOCK_KEY, main, run_once
+from assistant.data_repair.worker import LOCK_KEY, SCHEMA, main, run_once
 from assistant.timescale_store import connection, init_schema
 from test_data_repair import START, MINUTE, PRICES, bar, probe
 
@@ -53,6 +53,11 @@ def test_worker_preserves_market_bars_and_exposes_paginated_evidence(monkeypatch
         run_once(0, 0, 0)
         assert lock.execute("SELECT to_regclass('data_repair_worker')").fetchone()[0] is None
 
+    with connection() as conn:
+        conn.execute(SCHEMA)
+        conn.execute("""INSERT INTO data_repair_worker
+            (id,processed_probe_at,last_probe_check,last_gap_scan,last_audit)
+            SELECT 1,received_at,received_at,received_at,received_at FROM ea_market_probe""")
     run_once(0, 60, 86400)
     run_once(0, 60, 86400)
     with connection() as conn:
@@ -73,11 +78,15 @@ def test_worker_preserves_market_bars_and_exposes_paginated_evidence(monkeypatch
     overview = client.get("/data-health").json()
     assert overview["total_stored"] == len(before)
     assert overview["worker"]["dry_run"] is True
+    assert overview["worker"]["engine_version"] == "1.1"
+    assert overview["dst"]["unknown_outside_registry"]
+    assert overview["timeframes"]["H4"]["stored_grid"] == "legacy_utc"
     assert overview["worker"]["last_sync"]
     assert overview["worker"]["last_audit"]
     assert client.get("/data-health/worker").json()["status"] == "idle"
     page = client.get("/data-health/gaps?limit=1").json()
     assert len(page["items"]) == 1
+    assert sum(page["items"][0]["details"]["slots"].values()) == page["items"][0]["missing"]
     assert client.get(f"/data-health/gaps?limit=1&before={page['next_before']}").json()["items"][0] != page["items"][0]
     pending = client.get("/data-health/repairs?kind=pending").json()["items"]
     assert {row["verdict"] for row in pending} == {"pending_missing", "verified_h4_candidate"}

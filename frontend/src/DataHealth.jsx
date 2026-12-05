@@ -5,6 +5,26 @@ const label = value => value?.replaceAll('_', ' ') ?? '—';
 const number = value => value?.toLocaleString() ?? '—';
 const utc = value => value ? new Date(value).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—';
 const prices = values => values?.join(' / ') ?? '—';
+const pct = value => value == null ? '—' : `${value}%`;
+
+function Coverage({details}) {
+  const metric = details.coverage;
+  if (!metric) return details.m1_count == null ? '—' : `${details.m1_count}/240`;
+  return <>
+    <b>{pct(metric.percentage)}</b> session · {pct(metric.wall_percentage)} wall
+    <small>{metric.observed}/{metric.expected ?? '?'} verified minutes</small>
+    {(metric.missing_intervals.length > 0 || details.csv_coverage?.missing_intervals.length > 0) && <details>
+      <summary>Missing minute intervals</summary>
+      {[['Verified reference', metric], ['CSV only', details.csv_coverage]].map(([title, coverage]) =>
+        coverage && <div key={title}><b>{title}</b>
+          {coverage.missing_intervals.length === 0 && <small>None</small>}
+          {coverage.missing_intervals.map(interval => <small key={interval.start}>
+            {utc(interval.start)} → {utc(interval.end)} · {label(interval.state)}
+          </small>)}
+        </div>)}
+    </details>}
+  </>;
+}
 
 async function read(path, signal) {
   const response = await fetch('/api/data-health' + path, {signal});
@@ -52,19 +72,26 @@ function History({gaps = false}) {
         <option value="matches">OHLC matches</option>
         <option value="pending">Pending candidates</option>
         <option value="conflicts">Conflicts</option>
+        <option value="rejected">Coverage and verification issues</option>
       </select>}
     </div>
     {error ? <p role="alert">History could not be loaded.</p> :
       !page ? <p role="status">Loading history…</p> :
       page.items.length === 0 ? <p>No records found.</p> :
       <Table columns={gaps ? ['Timeframe', 'Gap start', 'Next bar', 'Missing slots', 'Classification', 'Last seen']
-        : ['Timeframe', 'Candle open', 'Validation', 'Probe OHLC', 'Reference OHLC', 'Historical M1', 'Last seen']}>
+        : ['Timeframe', 'Candle open', 'Validation', 'Probe OHLC', 'Reference OHLC', 'Reference verification', 'M1 coverage', 'Last seen']}>
         {page.items.map(row => gaps ?
           <tr key={row.id}><td>{row.timeframe}</td><td>{utc(row.start_time)}</td><td>{utc(row.end_time)}</td>
-            <td>{row.classification === 'irregular_spacing' ? '—' : number(row.missing)}</td><td>{label(row.classification)}</td><td>{utc(row.last_seen)}</td></tr> :
+            <td>{row.classification === 'irregular_spacing' ? '—' : number(row.missing)}</td><td>{label(row.classification)}{row.details?.irregular_spacing && <small>Irregular boundary</small>}
+              {Object.entries(row.details?.slots ?? {}).map(([state, count]) => <small key={state}>{label(state)} · {number(count)}</small>)}</td><td>{utc(row.last_seen)}</td></tr> :
           <tr key={row.id}><td>{row.timeframe}</td><td>{row.utc_time ? utc(row.utc_time) : `${row.server_time} (raw MT5)`}</td>
-            <td>{label(row.verdict)}{!row.current && <small>Superseded</small>}</td><td>{prices(row.details.prices)}</td><td>{prices(row.details.reference)}</td>
-            <td>{row.details.m1_count == null ? '—' : `${row.details.m1_count}/240`}</td><td>{utc(row.last_seen)}</td></tr>)}
+            <td>{label(row.verdict)}{row.details.rejection_reason && <small>{label(row.details.rejection_reason)}</small>}
+              {!row.current && <small>Superseded</small>}</td><td>{prices(row.details.prices)}</td><td>{prices(row.details.reference)}
+              {row.details.csv_reconstruction && <small>CSV only · {prices(row.details.csv_reconstruction)}</small>}
+              {row.details.archive_reconstruction && <small>Native archive · {prices(row.details.archive_reconstruction)}</small>}</td>
+            <td>{label(row.details.reference_source)}<small>{row.details.verification ?? '—'}</small>
+              {row.details.grid && <small>Broker H4 grid · {row.details.grid_valid == null ? 'unverified' : row.details.grid_valid ? 'valid' : 'invalid'}</small>}</td>
+            <td><Coverage details={row.details}/></td><td>{utc(row.last_seen)}</td></tr>)}
       </Table>}
     <div className="tabs health-pagination">
       <button disabled={cursors.length === 1} onClick={() => navigate(cursors.slice(0, -1))}>Previous</button>
@@ -109,18 +136,30 @@ export default function DataHealth() {
         <div><dt>Last gap scan</dt><dd>{utc(worker?.last_gap_scan)}</dd></div>
         <div><dt>Last historical audit</dt><dd>{utc(worker?.last_audit)}</dd></div>
       </dl>
-      {Object.keys(data?.timeframes ?? {}).length ? <Table columns={['Timeframe', 'Stored', 'Gap ranges (recent)', 'Gap ranges (historical)', 'Invalid OHLC', 'Off UTC grid', 'Verified OHLC matches', 'Pending candidates', 'Conflicting readings']}>
+      {Object.keys(data?.timeframes ?? {}).length ? <Table columns={['Timeframe', 'Stored', 'Gap ranges (recent)', 'Gap ranges (historical)', 'Invalid OHLC', 'Off legacy UTC grid', 'Verified OHLC matches', 'Pending candidates', 'Conflicting readings']}>
         {Object.entries(data.timeframes).map(([timeframe, stats]) => {
           const evidence = data.evidence[timeframe] ?? {};
           const gapCount = gaps => gaps && Object.values(gaps).reduce((sum, count) => sum + count, 0);
           return <tr key={timeframe}><td>{timeframe}</td><td>{number(stats.stored)}</td>
             <td>{number(gapCount(data.recent[timeframe]?.gaps))}</td><td>{number(gapCount(stats.gaps))}</td>
             <td>{number(stats.invalid_ohlc)}</td><td>{number(stats.off_utc_grid)}</td>
-            <td>{number((evidence.historical_match ?? 0) + (evidence.verified_h4_candidate ?? 0))}</td>
+            <td>{number((evidence.historical_match ?? 0) + (evidence.verified_corrected_reference ?? 0) + (evidence.verified_h4_candidate ?? 0))}</td>
             <td>{number((evidence.pending_missing ?? 0) + (evidence.verified_h4_candidate ?? 0))}</td>
-            <td>{number((evidence.conflicting_ohlc ?? 0) + (evidence.conflicting_probe_prices ?? 0))}</td></tr>;
+            <td>{number((evidence.conflicting_ohlc ?? 0) + (evidence.conflicting_probe_prices ?? 0) + (evidence.partial_m1_mismatch ?? 0))}</td></tr>;
         })}
       </Table> : <p>Awaiting the first historical audit.</p>}
+    </section>
+    <section className="panel">
+      <h2>Reference and historical UTC offsets</h2>
+      <p>Native archive · {label(worker?.archive_status)}. Registry · {data?.dst?.version ?? '—'}.</p>
+      <p>Unlisted periods have unknown offsets. Session coverage excludes only independently verified closures.</p>
+      {data?.dst && <Table columns={['Broker-wall period', 'UTC offset', 'Verification', 'Evidence']}>
+        {data.dst.periods.map(period => <tr key={period.start}>
+          <td>{period.start.slice(0, 16).replace('T', ' ')} → {period.end.slice(0, 16).replace('T', ' ')}</td>
+          <td>{period.offset_minutes == null ? '—' : `+${period.offset_minutes} min`}</td>
+          <td>{label(period.status)}</td><td>{period.evidence}</td>
+        </tr>)}
+      </Table>}
     </section>
     <History gaps/>
     <History/>

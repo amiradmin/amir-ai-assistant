@@ -13,11 +13,15 @@ from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection
 from .backfill_engine import evaluate
 from .gap_detector import detect_gap
+from .offset_registry import VERSION
+from .reference_archive import load_archive
+from .session_calendar import load_calendar
 from .utc_normalizer import BROKER, MINUTES, SYMBOL
 from .validator import stale
 
 LOCK_KEY = 671384650291
 LOG = logging.getLogger(__name__)
+ENGINE_VERSION = "1.1"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS data_repair_worker (
@@ -74,7 +78,7 @@ def database_time(conn):
     return conn.execute("SELECT clock_timestamp()").fetchone()[0]
 
 
-def sync_probe(writer, reader, now, processed_at):
+def sync_probe(writer, reader, now, processed_at, archive, calendar):
     row = None
     if reader.execute("SELECT to_regclass('ea_market_probe')").fetchone()[0]:
         row = reader.execute("SELECT received_at,payload FROM ea_market_probe WHERE id=1").fetchone()
@@ -87,7 +91,7 @@ def sync_probe(writer, reader, now, processed_at):
             writer.execute("UPDATE data_repair_worker SET probe_status='stale_probe' WHERE id=1")
         return
 
-    status, results = evaluate(reader, payload, received, now)
+    status, results = evaluate(reader, payload, received, now, archive, calendar)
     normalized = [r for r in results if r.utc_time and r.verdict not in ("invalid_ohlc", "not_closed")]
     # Conflicting quarantined prices disqualify every candidate for that candle.
     normalized_keys = {(r.timeframe, r.utc_time, r.prices) for r in normalized}
@@ -102,6 +106,8 @@ def sync_probe(writer, reader, now, processed_at):
         details = asdict(result)
         utc = details.pop("utc_time")
         details["comparison"] = details.pop("verdict")
+        details["engine_version"] = ENGINE_VERSION
+        details["offset_registry"] = VERSION
         details["broker"] = BROKER
         details["symbol"] = SYMBOL
         details["reported_offset_minutes"] = payload["offset_minutes"]
@@ -115,9 +121,9 @@ def sync_probe(writer, reader, now, processed_at):
             verdict = "conflicting_probe_prices"
         writer.execute(
             """UPDATE data_repair_evidence SET current=false
-               WHERE timeframe=%s AND utc_time=%s AND details->'prices'=%s
+               WHERE timeframe=%s AND server_time=%s AND details->'prices'=%s
                AND fingerprint<>%s AND current""",
-            (result.timeframe, utc, Jsonb(list(result.prices)), fingerprint),
+            (result.timeframe, result.server_time, Jsonb(list(result.prices)), fingerprint),
         )
         writer.execute(
             """INSERT INTO data_repair_evidence
@@ -135,7 +141,7 @@ def sync_probe(writer, reader, now, processed_at):
     )
 
 
-def scan(writer, reader, now, complete):
+def scan(writer, reader, now, complete, calendar):
     scope = "historical" if complete else "recent"
     cutoff = None if complete else now - timedelta(days=7)
     summary = {}
@@ -157,26 +163,36 @@ def scan(writer, reader, now, complete):
         for key in ("first_bar", "last_bar"):
             stats[key] = stats[key].isoformat() if stats[key] else None
         stats["gaps"] = {}
+        stats["gap_slots"] = {}
+        if timeframe == "H4":
+            stats["stored_grid"] = "legacy_utc"
+            stats["off_legacy_utc_grid"] = stats["off_utc_grid"]
         # The ORDER BY window uses the existing (symbol,timeframe,time) key.
         with reader.cursor("repair_gaps") as cursor:
             cursor.execute(
                 """SELECT previous,time FROM (
                        SELECT lag(time) OVER (ORDER BY time) AS previous,time
                        FROM market_bars """ + where + """
-                   ) AS steps WHERE time-previous > make_interval(mins => %s)""",
-                (*params, minutes),
+                   ) AS steps WHERE floor(extract(epoch FROM previous) / %s) + 1
+                      < extract(epoch FROM time) / %s""",
+                (*params, minutes * 60, minutes * 60),
             )
             for previous, following in cursor:
-                gap = detect_gap(previous, following, minutes)
+                gap = detect_gap(previous, following, minutes, calendar)
                 stats["gaps"][gap.classification] = stats["gaps"].get(gap.classification, 0) + 1
+                for state, count in gap.slots.items():
+                    stats["gap_slots"][state] = stats["gap_slots"].get(state, 0) + count
                 writer.execute(
                     """INSERT INTO data_repair_gaps
-                       (timeframe,start_time,end_time,missing,classification,first_seen,last_seen)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s)
+                       (timeframe,start_time,end_time,missing,classification,first_seen,last_seen,details)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
                        ON CONFLICT(timeframe,start_time,end_time) DO UPDATE
                        SET last_seen=EXCLUDED.last_seen, classification=EXCLUDED.classification,
-                           missing=EXCLUDED.missing""",
-                    (timeframe, gap.start, gap.end, gap.missing, gap.classification, now, now),
+                           missing=EXCLUDED.missing, details=EXCLUDED.details""",
+                    (timeframe, gap.start, gap.end, gap.missing, gap.classification, now, now,
+                     Jsonb({"slots": gap.slots, "irregular_spacing": gap.irregular_spacing,
+                            "grid": "legacy_utc" if timeframe == "H4" else "utc",
+                            "engine_version": ENGINE_VERSION})),
                 )
         summary[timeframe] = stats
     writer.execute(
@@ -197,22 +213,42 @@ def run_once(probe_seconds, gap_seconds, audit_seconds):
             writer.execute(SCHEMA)
             writer.execute("INSERT INTO data_repair_worker(id) VALUES (1)")
             writer.commit()
+        if not writer.execute(
+            """SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+               AND table_name='data_repair_worker' AND column_name='engine_version'"""
+        ).fetchone():
+            writer.execute("""
+                ALTER TABLE data_repair_worker ADD COLUMN engine_version text,
+                    ADD COLUMN archive_status text;
+                ALTER TABLE data_repair_gaps ADD COLUMN details jsonb;
+                CREATE INDEX data_repair_evidence_raw ON data_repair_evidence(timeframe,server_time)
+            """)
+            writer.commit()
         try:
             if not writer.execute("SELECT to_regclass('market_bars')").fetchone()[0]:
                 writer.execute("UPDATE data_repair_worker SET heartbeat=clock_timestamp(),status='waiting_for_market_schema' WHERE id=1")
                 return
             now = database_time(writer)
-            last_check, processed, gap_at, audit_at = writer.execute(
-                "SELECT last_probe_check,processed_probe_at,last_gap_scan,last_audit FROM data_repair_worker WHERE id=1"
+            last_check, processed, gap_at, audit_at, version = writer.execute(
+                """SELECT last_probe_check,processed_probe_at,last_gap_scan,last_audit,engine_version
+                   FROM data_repair_worker WHERE id=1"""
             ).fetchone()
+            if version != ENGINE_VERSION:
+                writer.execute(
+                    """UPDATE data_repair_worker SET engine_version=%s,last_probe_check=NULL,
+                       processed_probe_at=NULL,last_gap_scan=NULL,last_audit=NULL WHERE id=1""", (ENGINE_VERSION,),
+                )
+                last_check = processed = gap_at = audit_at = None
             writer.execute("UPDATE data_repair_worker SET heartbeat=%s,status='running' WHERE id=1", (now,))
             writer.commit()
+            calendar = load_calendar(os.getenv("DATA_REPAIR_SESSION_EVIDENCE"))
             if due(now, last_check, probe_seconds):
+                archive = load_archive(os.getenv("DATA_REPAIR_NATIVE_ARCHIVE"))
                 with connection() as reader:
                     reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     reader.execute("SET LOCAL statement_timeout='15s'")
-                    sync_probe(writer, reader, database_time(reader), processed)
-                writer.execute("UPDATE data_repair_worker SET last_probe_check=%s WHERE id=1", (now,))
+                    sync_probe(writer, reader, database_time(reader), processed, archive, calendar)
+                writer.execute("UPDATE data_repair_worker SET last_probe_check=%s,archive_status=%s WHERE id=1", (now, archive.status))
                 writer.commit()
             for complete, previous, interval in ((False, gap_at, gap_seconds), (True, audit_at, audit_seconds)):
                 if not due(now, previous, interval):
@@ -220,7 +256,7 @@ def run_once(probe_seconds, gap_seconds, audit_seconds):
                 with connection() as reader:
                     reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     reader.execute("SET LOCAL statement_timeout='240s'")
-                    scan(writer, reader, now, complete)
+                    scan(writer, reader, now, complete, calendar)
                 column = "last_audit" if complete else "last_gap_scan"
                 writer.execute(f"UPDATE data_repair_worker SET {column}=clock_timestamp(),heartbeat=clock_timestamp() WHERE id=1")
                 writer.commit()

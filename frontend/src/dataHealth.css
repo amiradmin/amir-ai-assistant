@@ -13,3 +13,6 @@
   .terminal-header { height: auto; min-height: 64px; flex-wrap: wrap; gap: 12px; }
   .terminal-header nav { flex-wrap: wrap; }
 }
+.data-health details { margin-top: 6px; min-width: 13rem; }
+.data-health summary { cursor: pointer; color: #aab7ca; }
+.data-health details div { margin-top: 6px; }
