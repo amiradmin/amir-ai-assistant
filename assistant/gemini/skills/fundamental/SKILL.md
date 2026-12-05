@@ -1,0 +1,1 @@
+Use only supplied cached headline analysis. Distinguish headline claims from verified facts. Flag stale or missing news, duplicate stories and uncertain policy stance. Do not infer a current central bank decision.

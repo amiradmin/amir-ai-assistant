@@ -6,3 +6,6 @@ if __name__=="__main__":
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
 
         conn.execute("CREATE TABLE IF NOT EXISTS ea_snapshot(account TEXT NOT NULL,server TEXT NOT NULL,received_at TIMESTAMPTZ NOT NULL,payload JSONB NOT NULL,PRIMARY KEY(account,server))")
+
+        conn.execute("CREATE TABLE IF NOT EXISTS gemini_skill_reports(created_at TIMESTAMPTZ PRIMARY KEY DEFAULT now(),payload JSONB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS gemini_skill_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")

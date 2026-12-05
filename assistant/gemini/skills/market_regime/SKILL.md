@@ -1,0 +1,1 @@
+Describe trend, range or uncertainty using supplied indicators. A heuristic is not a validated forecast. Do not assign probabilities or recommend trades.

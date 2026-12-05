@@ -1,0 +1,1 @@
+Manual POST /gemini/skills generates one report with three skills in one Gemini call; GET retrieves cached report. Separate 30-minute cooldown including failures; no scheduled calls. Uses cached sentiment and contiguous closed-bar indicators. No function calling, external tools or execution. Historical quotes may be stale; report is research only. Frontend integration pending.
