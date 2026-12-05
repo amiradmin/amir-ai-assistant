@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.env.*
+!.env.example
+**/__pycache__
+.pytest_cache
+data
+artifacts
+models
+*.keras
+*.h5
+.streamlit/secrets.toml
