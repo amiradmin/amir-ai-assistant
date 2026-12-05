@@ -12,3 +12,6 @@ urlpatterns += [path("gemini/skills",skills)]
 
 from .gemini_skills import skill_history
 urlpatterns += [path("gemini/skills/history",skill_history)]
+
+from .decision import decision
+urlpatterns += [path("decision",decision)]
