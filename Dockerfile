@@ -4,5 +4,7 @@ WORKDIR /app
 COPY requirements.txt requirements-live.txt ./
 RUN pip install -r requirements-live.txt
 COPY . .
+# Source files may inherit a restrictive host umask.
+RUN chmod -R a+rX /app
 RUN mkdir -p data artifacts
 EXPOSE 8030 8501
