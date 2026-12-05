@@ -13,35 +13,62 @@ x-common: &common
     - ./data:/app/data
     - ./artifacts:/app/artifacts
 services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_DB: amir
+      POSTGRES_USER: amir
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      TIMESCALEDB_TELEMETRY: "off"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U amir -d amir"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
   market-api:
     <<: *common
-    command: ["python", "-m", "uvicorn", "market_api:app", "--host", "0.0.0.0", "--port", "8030"]
+    command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2"]
     environment:
       HOME: /tmp
       AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8030:8030"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8030/openapi.json', timeout=3)"]
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8030/health',timeout=3)"]
       interval: 20s
       timeout: 5s
       retries: 5
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:5175:80"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
   dashboard:
     <<: *common
-    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    command: ["streamlit","run","app.py","--server.address=0.0.0.0","--server.port=8501","--server.headless=true","--browser.gatherUsageStats=false"]
     ports:
       - "127.0.0.1:8501:8501"
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
-      interval: 20s
-      timeout: 5s
-      retries: 5
   trainer:
     <<: *common
     profiles: ["research"]
-    command: ["python", "-m", "assistant.train", "--help"]
+    command: ["python","-m","assistant.train","--help"]
     cpus: 2
     mem_limit: 3g
-    restart: "no"
+volumes:
+  timescaledb_data:
