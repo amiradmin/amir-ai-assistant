@@ -1,0 +1,47 @@
+x-common: &common
+  image: amir-ai-assistant:local
+  build: .
+  init: true
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  environment:
+    HOME: /tmp
+    CUDA_VISIBLE_DEVICES: "-1"
+    TF_NUM_INTRAOP_THREADS: "2"
+    TF_NUM_INTEROP_THREADS: "1"
+    OMP_NUM_THREADS: "2"
+  volumes:
+    - ./data:/app/data
+    - ./artifacts:/app/artifacts
+services:
+  market-api:
+    <<: *common
+    command: ["python", "-m", "uvicorn", "market_api:app", "--host", "0.0.0.0", "--port", "8030"]
+    environment:
+      HOME: /tmp
+      AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
+    ports:
+      - "127.0.0.1:8030:8030"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8030/openapi.json', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+  dashboard:
+    <<: *common
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    ports:
+      - "127.0.0.1:8501:8501"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+  trainer:
+    <<: *common
+    profiles: ["research"]
+    command: ["python", "-m", "assistant.train", "--help"]
+    cpus: 2
+    mem_limit: 3g
+    restart: "no"
