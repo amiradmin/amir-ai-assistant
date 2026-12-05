@@ -30,6 +30,10 @@ services:
     restart: unless-stopped
   market-api:
     <<: *common
+    volumes:
+      - ./data:/app/data
+      - ./artifacts:/app/artifacts
+      - ./data/raw:/repair-reference:ro
     command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2 --timeout 60"]
     environment:
       HOME: /tmp
@@ -37,6 +41,8 @@ services:
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.1-flash-lite}"
       DATA_REPAIR_PROBE_SECONDS: "${DATA_REPAIR_PROBE_SECONDS:-60}"
+      DATA_REPAIR_SESSION_EVIDENCE: "${DATA_REPAIR_SESSION_EVIDENCE:-}"
+      RECOVERY_OFFSET_EVIDENCE: "${RECOVERY_OFFSET_EVIDENCE:-}"
       AMIR_UTC_COLLECTOR_ENABLED: "${AMIR_UTC_COLLECTOR_ENABLED:-0}"
       PGHOST: timescaledb
       PGPORT: "5432"

@@ -26,3 +26,10 @@ urlpatterns += [
     path("data-health/repairs", data_health.repairs),
     path("data-health/worker", data_health.worker),
 ]
+
+from . import recovery
+urlpatterns += [
+    path("ea/recovery/next", recovery.next_range),
+    path("ea/recovery/page", recovery.submit_page),
+    path("data-health/recovery", recovery.health),
+]

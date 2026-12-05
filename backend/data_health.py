@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from assistant.data_repair.offset_registry import BROKER, SYMBOL, status as offset_status
 from assistant.data_repair.worker import interval
 from assistant.timescale_store import connection
+from .recovery import snapshot as recovery_snapshot
 
 VERDICTS = {
     "pending": ("pending_missing", "verified_h4_candidate"),
@@ -54,7 +55,8 @@ def summary(request):
         read_only(conn)
         status = worker_status(conn)
         result = {"symbol": SYMBOL, "broker": BROKER, "worker": status, "total_stored": None,
-                  "timeframes": {}, "recent": {}, "evidence": {}, "dst": offset_status()}
+                  "timeframes": {}, "recent": {}, "evidence": {}, "dst": offset_status(),
+                  "recovery": recovery_snapshot(conn)}
         if exists(conn, "data_repair_audits"):
             for scope, key in (("historical", "timeframes"), ("recent", "recent")):
                 audit = conn.execute(

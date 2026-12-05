@@ -13,7 +13,7 @@ A **manual, research-first** XAUUSD decision-support application built independe
 
 ## Docker quick start (recommended)
 
-See [Docker setup](docs/docker.md) for initialization, persistent data, tests and on-demand training. The API and dashboard bind to localhost only.
+See [Docker setup](docs/docker.md) for initialization, persistent data, tests and on-demand training. The API and dashboard bind to localhost only. See [startup and MT5 recovery](docs/startup-recovery.md) for automatic login startup, dry-run backfill and decision readiness.
 
 ## Optional native Python setup (Ubuntu, Python 3.11 or 3.12)
 ```bash

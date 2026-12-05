@@ -1,10 +1,14 @@
 #property strict
-#property version "3.00"
-// Telemetry only. No order execution or command claiming.
+#property version "4.00"
+// Telemetry and dry-run historical recovery. No trading functions.
 input string BaseUrl="http://127.0.0.1:8030";
 input string CollectorToken="";
 input int ServerUtcOffsetMinutes=120;
 input int HistoryBars=120;
+input bool EnableRecoveryDryRun=true;
+const int MAX_RECOVERY_BARS=180;
+string last_recovery_request="";
+int recovery_history_failures=0;
 int cycles=0;
 string J(string s){
    StringReplace(s,"\\","\\\\");
@@ -22,6 +26,7 @@ int OnInit(){
 }
 void OnDeinit(const int reason){EventKillTimer();}
 void OnTimer(){
+   if(EnableRecoveryDryRun) Recovery();
    MqlTick tick={};
    SymbolInfoTick(_Symbol,tick);
    string positions="[";
@@ -101,4 +106,89 @@ void Probe(){
    if(size>0)ArrayResize(data,size-1);
    int status=WebRequest("POST",BaseUrl+"/ea/probe","Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",5000,data,result,response);
    if(status!=200)Print("Probe HTTP ",status," error ",GetLastError());
+}
+
+int RecoveryPost(string path,string body,string &reply){
+   char data[],result[];
+   string headers;
+   int size=StringToCharArray(body,data,0,WHOLE_ARRAY,CP_UTF8);
+   if(size>0)ArrayResize(data,size-1);
+   int status=WebRequest("POST",BaseUrl+path,"Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",
+                         5000,data,result,headers);
+   reply=CharArrayToString(result,0,WHOLE_ARRAY,CP_UTF8);
+   return status;
+}
+
+bool RecoveryFrame(string name,ENUM_TIMEFRAMES &frame){
+   if(name=="M1") frame=PERIOD_M1;
+   else if(name=="M5") frame=PERIOD_M5;
+   else if(name=="M15") frame=PERIOD_M15;
+   else if(name=="H1") frame=PERIOD_H1;
+   else if(name=="H4") frame=PERIOD_H4;
+   else return false;
+   return true;
+}
+
+void Recovery(){
+   string server=AccountInfoString(ACCOUNT_SERVER);
+   if(_Symbol!="XAUUSD_l" || server!="LiteFinance-MT5-Live")return;
+   bool connected=(bool)TerminalInfoInteger(TERMINAL_CONNECTED);
+   string peer="{\"server\":"+J(server)+",\"symbol\":"+J(_Symbol)+
+               ",\"connected\":"+(connected?"true":"false");
+   string request;
+   int status=RecoveryPost("/ea/recovery/next",peer+"}",request);
+   if(status!=200 || !connected)return;
+
+   string fields[];
+   if(StringSplit(request,',',fields)!=4)return;
+   ENUM_TIMEFRAMES frame;
+   if(!RecoveryFrame(fields[0],frame))return;
+   long start=StringToInteger(fields[1]),end=StringToInteger(fields[2]),offset=StringToInteger(fields[3]);
+   int step=PeriodSeconds(frame);
+   if(start<=0 || start>=end || step<=0 || end-start>MAX_RECOVERY_BARS*step ||
+      start%step!=0 || end%step!=0 || (offset!=120 && offset!=180))return;
+
+   // CopyRates' ending timestamp is inclusive. Never request the next page's opening candle.
+   MqlRates rates[];
+   ArraySetAsSeries(rates,false);
+   ResetLastError();
+   int count=CopyRates(_Symbol,frame,(datetime)start,(datetime)(end-1),rates);
+   int copy_error=GetLastError();
+   bool synchronized=(bool)SeriesInfoInteger(_Symbol,frame,SERIES_SYNCHRONIZED);
+   long first=SeriesInfoInteger(_Symbol,frame,SERIES_FIRSTDATE);
+   long last=SeriesInfoInteger(_Symbol,frame,SERIES_LASTBAR_DATE);
+   bool bracketed=first>0 && first<=start && last>=end;
+   bool empty=count<=0 && bracketed && (copy_error==0 || copy_error==4401);
+   bool available=synchronized && count<=MAX_RECOVERY_BARS && (count>0 || empty);
+   if(request!=last_recovery_request){
+      last_recovery_request=request;
+      recovery_history_failures=0;
+   }
+   if(!available && ++recovery_history_failures<3)return;
+
+   string bars="[";
+   if(available && count>0){
+      int included=0;
+      for(int i=0;i<count;i++){
+         long stamp=(long)rates[i].time;
+         if(stamp<start || stamp>=end || stamp%step!=0)continue;
+         if(included++>0)bars+=",";
+         bars+="{\"timeframe\":"+J(fields[0])+",\"server_time\":"+(string)stamp+
+               ",\"open\":"+N(rates[i].open)+",\"high\":"+N(rates[i].high)+
+               ",\"low\":"+N(rates[i].low)+",\"close\":"+N(rates[i].close)+
+               ",\"tick_volume\":"+(string)rates[i].tick_volume+",\"spread\":"+(string)rates[i].spread+"}";
+      }
+   }
+   bars+="]";
+   string body=peer+",\"timeframe\":"+J(fields[0])+",\"start\":"+(string)start+
+               ",\"end\":"+(string)end+",\"offset_minutes\":"+(string)offset+
+               ",\"history_available\":"+(available?"true":"false")+",\"bars\":"+bars+"}";
+   string reply;
+   status=RecoveryPost("/ea/recovery/page",body,reply);
+   if(status==200){
+      last_recovery_request="";
+      recovery_history_failures=0;
+   }else if(status>=400 && status!=404){
+      Print("Dry-run recovery page rejected. HTTP ",status);
+   }
 }

@@ -8,7 +8,7 @@ def ema(values,n):
         x+=(v-x)*2/(n+1)
     return x
 
-def evaluate(frames,account,now,news=None):
+def evaluate(frames,account,now,news=None,*,bar_sources=("ea_utc",)):
     checks=[]
     result={"version":1,"symbol":"XAUUSD_l","decision":"WAIT","mode":"RESEARCH_ONLY","validated":False,"execution_enabled":False,"checks":checks,"candidate":None,"evaluated_at":now,"fundamental":news or {"status":"NO_REPORT"}}
     def check(name,ok,detail):
@@ -17,7 +17,7 @@ def evaluate(frames,account,now,news=None):
     clean={}
     for tf,step in (("H1",3600),("M15",900),("M5",300)):
         bars=frames.get(tf,[])[-60:]
-        valid=len(bars)==60 and all(b.get("source")=="ea_utc" and all(math.isfinite(b[k]) and b[k]>0 for k in ("open","high","low","close")) and b["low"]<=min(b["open"],b["close"])<=max(b["open"],b["close"])<=b["high"] for b in bars)
+        valid=len(bars)==60 and all(b.get("source") in bar_sources and all(math.isfinite(b[k]) and b[k]>0 for k in ("open","high","low","close")) and b["low"]<=min(b["open"],b["close"])<=max(b["open"],b["close"])<=b["high"] for b in bars)
         valid=valid and all(b["time"]-a["time"]==step for a,b in zip(bars,bars[1:]))
         fresh=valid and 0<=now-bars[-1]["time"]-step<=step
         check(tf+" closed candles",fresh,"60 consecutive verified UTC live bars; latest close within one interval")

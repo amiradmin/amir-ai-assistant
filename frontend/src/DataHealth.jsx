@@ -101,6 +101,36 @@ function History({gaps = false}) {
   </section>;
 }
 
+function Recovery({recovery}) {
+  if (!recovery) return null;
+  const frames = recovery.timeframes ?? {};
+  return <section className="panel">
+    <div className="heading"><h2>Startup recovery</h2>
+      <span className={recovery.ready ? 'green' : 'intel-warn'}>{label(recovery.state)}</span></div>
+    <dl className="health-times">
+      <div><dt>MT5 connection</dt><dd>{label(recovery.connection)}</dd></div>
+      <div><dt>Last contact</dt><dd>{utc(recovery.last_contact)}</dd></div>
+      <div><dt>Last successful synchronization</dt><dd>{utc(recovery.last_successful_sync)}</dd></div>
+      <div><dt>Analysis gate</dt><dd>{recovery.ready ? 'Research ready' : 'Blocked'}</dd></div>
+    </dl>
+    {Object.keys(frames).length > 0 && <Table columns={['Timeframe', 'Progress', 'Next open', 'Target open',
+      'Last verified candle', 'Staged', 'Missing active', 'Unresolved', 'Unavailable pages', 'Verified closure slots']}>
+      {Object.entries(frames).map(([tf, row]) => <tr key={tf}><td>{tf}</td>
+        <td>{row.caught_up ? 'Scanned' : row.target_open ? 'Pending' : 'Offset unverified'}
+          {tf === 'H4' && <small>Broker grid</small>}</td>
+        <td>{utc(row.next_open)}</td><td>{utc(row.target_open)}</td><td>{utc(row.last_verified_candle)}</td>
+        <td>{number(row.recovered)}</td><td>{number(row.missing)}</td><td>{number(row.unresolved)}</td>
+        <td>{number(row.unavailable_pages)}</td><td>{number(row.closures)}</td></tr>)}
+    </Table>}
+    {recovery.recent_interruptions?.length > 0 && <details>
+      <summary>Recent interruptions</summary>
+      {recovery.recent_interruptions.map(event => <p key={`${event.observed_at}-${event.kind}`}>
+        {label(event.kind)} · last seen {utc(event.started_at)} · detected {utc(event.observed_at)}
+      </p>)}
+    </details>}
+  </section>;
+}
+
 export default function DataHealth() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
@@ -129,6 +159,7 @@ export default function DataHealth() {
         <small>{title}</small><strong>{value}</strong>{detail && <small>{detail}</small>}
       </section>)}
     </div>
+    <Recovery recovery={data?.recovery}/>
     <section className="panel">
       <h2>Data health by timeframe</h2>
       <dl className="health-times">

@@ -1,7 +1,9 @@
 from assistant.timescale_store import connection,init_schema
+from .recovery_store import SCHEMA as RECOVERY_SCHEMA
 if __name__=="__main__":
     with connection() as conn:
         init_schema(conn)
+        conn.execute(RECOVERY_SCHEMA)
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
 
