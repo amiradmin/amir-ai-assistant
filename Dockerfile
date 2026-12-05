@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+COPY requirements.txt requirements-live.txt ./
+RUN pip install -r requirements-live.txt
+COPY . .
+RUN mkdir -p data artifacts
+EXPOSE 8030 8501
