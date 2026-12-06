@@ -93,6 +93,34 @@ services:
       timeout: 8s
       retries: 3
       start_period: 60s
+  forex-predictor:
+    build: ./forex_predictor
+    init: true
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      CUDA_VISIBLE_DEVICES: "-1"
+      TF_NUM_INTRAOP_THREADS: "2"
+      TF_NUM_INTEROP_THREADS: "1"
+      OMP_NUM_THREADS: "2"
+      MARKET_API: http://market-api:8030
+    volumes:
+      - ./data/raw:/input:ro
+      - ./artifacts:/artifacts
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    cpus: 2
+    mem_limit: 3g
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
   frontend:
     build: ./frontend
     ports:
