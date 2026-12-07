@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import json
 import os
 import threading
@@ -70,4 +71,5 @@ def predict():
             return result("EXPERIMENTAL",probabilities=dict(zip(CLASSES,map(float,prob))),
                           as_of=int(times[-1]),reference_price=float(prices[-1,3]),metrics=meta)
         except Exception:
+            logging.getLogger(__name__).exception("Forex model inference failed")
             return result("INFERENCE_FAILED",metrics=meta)
