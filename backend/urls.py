@@ -33,3 +33,6 @@ urlpatterns += [
     path("ea/recovery/page", recovery.submit_page),
     path("data-health/recovery", recovery.health),
 ]
+
+from .ingestion import live_ingestion
+urlpatterns += [path("data-health/ingestion", live_ingestion)]
