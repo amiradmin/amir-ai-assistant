@@ -15,3 +15,6 @@ if __name__=="__main__":
 
         conn.execute("CREATE TABLE IF NOT EXISTS gemini_skill_reports(created_at TIMESTAMPTZ PRIMARY KEY DEFAULT now(),payload JSONB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS gemini_skill_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
+
+        conn.execute("CREATE TABLE IF NOT EXISTS openai_sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS openai_sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
