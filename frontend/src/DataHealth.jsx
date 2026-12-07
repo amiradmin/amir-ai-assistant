@@ -164,10 +164,18 @@ function LiveIngestion() {
   const [minutes, setMinutes] = useState(4);
   const [live, setLive] = useState(null);
   const [error, setError] = useState(false);
+  const [cursors, setCursors] = useState([null]);
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const before = cursors.at(-1);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
-    setLive(null);
     const load = async () => {
       if (busy) return;
       busy = true;
@@ -182,27 +190,54 @@ function LiveIngestion() {
     const timer = setInterval(load, 5000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [minutes]);
-  return <section className="panel">
+  useEffect(() => {
+    if (!before) return;
+    const controller = new AbortController();
+    read('/ingestion?minutes=4&before=' + encodeURIComponent(before), controller.signal)
+      .then(result => { if (!controller.signal.aborted) setHistory(result); })
+      .catch(() => { if (!controller.signal.aborted) setHistoryError(true); });
+    return () => controller.abort();
+  }, [before]);
+  function navigate(next) {
+    setHistory(null);
+    setHistoryError(false);
+    setCursors(next);
+  }
+  const page = before ? history : live;
+  const counts = live?.minutes === minutes ? live.counts : null;
+  const age = value => value ? Math.max(0, Math.floor((now - new Date(value).getTime()) / 1000)) : null;
+  return <section className="panel ingestion-monitor">
     <div className="heading"><h2>Live database ingestion</h2>
-      <span className={error ? 'intel-warn' : 'green'}>{error ? 'Refresh failed · counts may be stale' : live ? 'Live · refreshes every 5s' : 'Connecting…'}</span>
+      <span className={error ? 'intel-warn' : 'green'}><i className={error || !live ? '' : 'ingestion-dot'}/>{error ? 'Refresh failed · counts may be stale' : live ? 'Live · polling every 5s' : 'Connecting…'}</span>
       <select aria-label="Ingestion count window" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
         {[1,4,5,15,30,60].map(n => <option key={n} value={n}>Last {n} min</option>)}
       </select>
     </div>
-    <p>Committed candle writes · {live?.symbol ?? 'XAUUSD_l'} · rolling {minutes}-minute window. Updates are not new candles.</p>
-    {live && <>
-      <div className="cards">{Object.entries(live.counts).map(([tf, row]) =>
-        <div className="panel metric" key={tf}><small>{tf} · new candles</small>
-          <strong>{number(row.inserted)} × {tf}</strong><small>{number(row.updated)} updates</small>
-          <small>Last write: {utc(row.last_write)}</small></div>)}</div>
-      <p>Last refresh: {utc(live.as_of)} · Tracking since: {utc(live.tracking_since)}</p>
+    <p>Committed candle writes · {live?.symbol ?? 'XAUUSD_l'} · rolling {minutes}-minute counters. History is independent of this window.</p>
+    {counts && <>
+      <div className="ingestion-grid">{Object.entries(counts).map(([tf, row]) =>
+        <div className="ingestion-tile" key={tf}><small>{tf} · NEW CANDLES</small>
+          <strong className={row.inserted ? 'green' : ''}>{number(row.inserted)} × {tf}</strong>
+          <small>{number(row.updated)} updates</small>
+          <div className="ingestion-last" key={row.latest_id ?? 'none'}>
+            <span>Last write</span><b>{age(row.latest_write) == null ? '—' : duration(age(row.latest_write)) + ' ago'}</b>
+            <small>{utc(row.latest_write)}</small>
+          </div></div>)}</div>
+      <p>Total new candles: <b>{number(Object.values(counts).reduce((sum, row) => sum + row.inserted, 0))}</b> · Last refresh: {utc(live.as_of)} · Tracking since: {utc(live.tracking_since)}</p>
       {new Date(live.as_of) - new Date(live.tracking_since) < minutes * 60000 && <p>Partial window: tracking started recently.</p>}
-      <h3>Latest database writes (up to 50)</h3>
-      {live.events.length ? <Table columns={['Received UTC','Timeframe','Candle open UTC','Operation','Source']}>
-        {live.events.map(row => <tr key={row.id}><td>{utc(row.received_at)}</td><td>{row.timeframe}</td>
-          <td>{utc(row.candle_open)}</td><td className={row.operation === 'INSERT' ? 'green' : ''}>{row.operation}</td>
-          <td>{label(row.source)}</td></tr>)}</Table> : <p>No writes in this window.</p>}
     </>}
+    <div className="heading"><h3>Database write history</h3><span className="pill">{before ? 'Browsing history · live counters continue' : 'Live feed · newest first'}</span></div>
+    <div className="tabs health-pagination ingestion-pagination">
+      <button disabled={!before} onClick={() => navigate([null])}>Back to live</button>
+      <button disabled={!before} onClick={() => navigate(cursors.slice(0,-1))}>Previous</button>
+      <span>Page {cursors.length} · {page?.events.length ?? 0} / 200 records</span>
+      <button disabled={!page?.next_before} onClick={() => navigate([...cursors,page.next_before])}>Next</button>
+    </div>
+    {historyError ? <p role="alert">History could not be loaded. <button onClick={() => navigate([null])}>Back to live</button></p> : !page ? <p role="status">Loading writes…</p> :
+      page.events.length ? <div className="ingestion-feed"><Table columns={['Received UTC','Timeframe','Candle open UTC','Operation','Source']}>
+        {page.events.map(row => <tr key={row.id}><td>{utc(row.received_at)}</td><td>{row.timeframe}</td>
+          <td>{utc(row.candle_open)}</td><td className={row.operation === 'INSERT' ? 'green' : ''}>{row.operation}</td>
+          <td>{label(row.source)}</td></tr>)}</Table></div> : <p>No recorded writes yet.</p>}
   </section>;
 }
 

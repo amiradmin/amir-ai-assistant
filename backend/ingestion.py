@@ -8,6 +8,9 @@ from assistant import timescale_store as store
 def live_ingestion(request):
     try:
         minutes = int(request.query_params.get("minutes", "5"))
+        before = int(request.query_params.get("before", "0"))
+        if before < 0 or before > 9223372036854775807:
+            raise ValueError()
         if minutes not in (1, 4, 5, 15, 30, 60):
             raise ValueError()
     except ValueError:
@@ -24,10 +27,18 @@ def live_ingestion(request):
             FROM market_ingestion_events WHERE symbol=%s AND received_at > %s - %s * interval '1 minute'
             AND received_at <= %s GROUP BY timeframe""", (symbol, now, minutes, now)).fetchall()
         events = conn.execute("""SELECT id,received_at,timeframe,candle_open,operation,source
-            FROM market_ingestion_events WHERE symbol=%s AND received_at > %s - %s * interval '1 minute'
-            AND received_at <= %s ORDER BY received_at DESC,id DESC LIMIT 50""", (symbol, now, minutes, now)).fetchall()
+            FROM market_ingestion_events WHERE symbol=%s AND (%s=0 OR id<%s)
+            ORDER BY id DESC LIMIT 201""", (symbol, before, before)).fetchall()
+        latest = conn.execute("""SELECT DISTINCT ON (timeframe) timeframe, received_at, id
+            FROM market_ingestion_events WHERE symbol=%s ORDER BY timeframe, id DESC""", (symbol,)).fetchall()
+    next_before = str(events[199][0]) if len(events)>200 else None
+    events = events[:200]
     counts = {tf: {"inserted": 0, "updated": 0, "last_write": None} for tf in store.TIMEFRAMES}
     for tf, inserted, updated, last in rows:
         counts[tf] = dict(inserted=inserted, updated=updated, last_write=last)
-    return Response({"as_of": now, "tracking_since": started, "minutes": minutes, "symbol": symbol,
+    for tf, last, event_id in latest:
+        if tf in counts:
+            counts[tf]["latest_write"] = last
+            counts[tf]["latest_id"] = str(event_id)
+    return Response({"next_before": next_before, "page_size": 200, "as_of": now, "tracking_since": started, "minutes": minutes, "symbol": symbol,
         "counts": counts, "events": [dict(zip(("id","received_at","timeframe","candle_open","operation","source"), row)) for row in events]})
