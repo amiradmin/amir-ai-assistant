@@ -209,20 +209,19 @@ function LiveIngestion() {
   return <section className="panel ingestion-monitor">
     <div className="heading"><h2>Live database ingestion</h2>
       <span className={error ? 'intel-warn' : 'green'}><i className={error || !live ? '' : 'ingestion-dot'}/>{error ? 'Refresh failed · counts may be stale' : live ? 'Live · polling every 5s' : 'Connecting…'}</span>
-      <span className="pill">Rolling 4 minutes</span>
+      <span className="pill">Since tracking started</span>
     </div>
-    <p>Committed candle writes · {live?.symbol ?? 'XAUUSD_l'} · rolling {minutes}-minute counters. History is independent of this window.</p>
+    <p>Committed candle writes · {live?.symbol ?? 'XAUUSD_l'} · cumulative counters since tracking started.</p>
     {counts && <>
       <div className="ingestion-grid">{Object.entries(counts).map(([tf, row]) =>
         <div className="ingestion-tile" key={tf}><small>{tf} · NEW CANDLES</small>
-          <strong className={row.inserted ? 'green' : ''}>{number(row.inserted)} × {tf}</strong>
-          <small>{number(row.updated)} updates</small>
+          <strong className={row.total_inserted ? 'green' : ''}>{number(row.total_inserted)} × {tf}</strong>
+          <small>{number(row.total_updated)} updates</small><small>Last 4 min: {number(row.inserted)} new</small>
           <div className="ingestion-last" key={row.latest_id ?? 'none'}>
             <span>Last write</span><b>{age(row.latest_write) == null ? '—' : duration(age(row.latest_write)) + ' ago'}</b>
             <small>{utc(row.latest_write)}</small>
           </div></div>)}</div>
-      <p>Total new candles: <b>{number(Object.values(counts).reduce((sum, row) => sum + row.inserted, 0))}</b> · Last refresh: {utc(live.as_of)} · Tracking since: {utc(live.tracking_since)}</p>
-      {new Date(live.as_of) - new Date(live.tracking_since) < minutes * 60000 && <p>Partial window: tracking started recently.</p>}
+      <p>Total new candles: <b>{number(Object.values(counts).reduce((sum, row) => sum + (row.total_inserted ?? 0), 0))}</b> · Last refresh: {utc(live.as_of)} · Tracking since: {utc(live.tracking_since)}</p>
     </>}
     <div className="heading"><h3>Database write history</h3><span className="pill">{before ? 'Browsing history · live counters continue' : 'Live feed · newest first'}</span></div>
     <div className="tabs health-pagination ingestion-pagination">
