@@ -4,7 +4,7 @@ from urllib.error import HTTPError
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
-from assistant.sentiment import headlines,analyze,analyze_openai
+from assistant.sentiment import headlines,analyze,analyze_groq
 
 INTERVAL=timedelta(minutes=5)
 
@@ -13,15 +13,15 @@ def schedule(attempt, now, provider='gemini'):
     return {"next_analysis_at":due.isoformat(),"interval_seconds":300,
             "server_time":now.isoformat(),
             "auto_enabled":provider=="gemini" and os.getenv("SENTIMENT_AUTO_ENABLED","0")=="1",
-            "configured":bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "OPENAI_API_KEY"))}
+            "configured":bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "GROQ_API_KEY"))}
 
 @api_view(["GET","POST"])
 def sentiment(request, provider="gemini"):
-    if provider not in ("gemini","openai"):
+    if provider not in ("gemini","groq"):
         return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
-    history="sentiment_history" if provider=="gemini" else "openai_sentiment_history"
-    attempts="sentiment_attempt" if provider=="gemini" else "openai_sentiment_attempt"
-    lock_id=847123 if provider=="gemini" else 847124
+    history="sentiment_history" if provider=="gemini" else "groq_sentiment_history"
+    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt"
+    lock_id=847123 if provider=="gemini" else 847125
     if request.method=="POST" and request.content_type!="application/json":
         return Response({"reason":"JSON_REQUIRED"},status=415)
     timing={}
@@ -49,7 +49,7 @@ def sentiment(request, provider="gemini"):
             timing=schedule(now,datetime.now(timezone.utc),provider)
             items=headlines()
             if not items:return Response({"reason":"NO_RECENT_HEADLINES",**timing},status=503)
-            data=(analyze if provider=="gemini" else analyze_openai)(items)
+            data=(analyze if provider=="gemini" else analyze_groq)(items)
             finished=datetime.now(timezone.utc)
             conn.execute(f"INSERT INTO {history}(created_at,payload) VALUES(%s,%s::jsonb)",(finished,json.dumps(data)))
             return Response(dict(data,created_at=finished.isoformat(),cached=False,stale=False,**schedule(now,finished,provider)))

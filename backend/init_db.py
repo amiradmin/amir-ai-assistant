@@ -18,3 +18,6 @@ if __name__=="__main__":
 
         conn.execute("CREATE TABLE IF NOT EXISTS openai_sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS openai_sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
+
+        conn.execute("CREATE TABLE IF NOT EXISTS groq_sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS groq_sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")

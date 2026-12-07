@@ -40,4 +40,4 @@ urlpatterns += [path("data-health/ingestion", live_ingestion)]
 from .training_selection import prepare_training
 urlpatterns += [path("data-health/training-selection", prepare_training)]
 
-urlpatterns += [path("sentiment/openai", sentiment, {"provider":"openai"})]
+urlpatterns += [path("sentiment/groq", sentiment, {"provider":"groq"})]

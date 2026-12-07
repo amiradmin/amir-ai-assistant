@@ -1,7 +1,7 @@
 import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 function SentimentPanel({provider}){
- const name=provider==="openai"?"OpenAI":"Gemini";
+ const name=provider==="groq"?"Groq":"Gemini";
  const gradient=useId();
  const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Live Headlines');
  const [timing,setTiming]=useState(null),[now,setNow]=useState(Date.now()),[offset,setOffset]=useState(0);
@@ -9,7 +9,7 @@ function SentimentPanel({provider}){
  async function load(run=false){
   if(pending.current)return;pending.current=true;if(run){setBusy(true);setError('');}
   try{
-   const r=await fetch(provider==='openai'?'/api/sentiment/openai':'/api/sentiment',run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{});
+   const r=await fetch(provider==='groq'?'/api/sentiment/groq':'/api/sentiment',run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{});
    const d=await r.json();
    if(d.next_analysis_at){setTiming(d);setOffset(new Date(d.server_time).getTime()-Date.now());}
    if(!r.ok||d.reason){if(run||d.reason!=='NO_ANALYSIS')setError(d.reason||'Unavailable');return;}
@@ -28,4 +28,4 @@ function SentimentPanel({provider}){
  {tab==='Central Bank Stance'&&<p>{data?.central_bank||'No evidence available.'}</p>}</section>
 }
 
-export default function Sentiment(){return <><SentimentPanel provider="gemini"/><SentimentPanel provider="openai"/></>;}
+export default function Sentiment(){return <><SentimentPanel provider="gemini"/><SentimentPanel provider="groq"/></>;}
