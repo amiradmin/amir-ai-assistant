@@ -164,6 +164,17 @@ function LiveIngestion() {
   const minutes = 4;
   const [selected, setSelected] = useState(() => new Set());
   const selectAllRef = useRef(null);
+  const [preparing,setPreparing] = useState(false);
+  const [prepareError,setPrepareError] = useState("");
+  async function prepareTraining(){
+    setPreparing(true); setPrepareError("");
+    try {
+      const response = await fetch("/api/data-health/training-selection",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:[...selected]})});
+      const result = await response.json();
+      if(!response.ok) throw Error(result.detail || "Selection failed");
+      window.location.assign("/forex-predictor?selection="+encodeURIComponent(result.job));
+    } catch(e){setPrepareError(e.message);} finally{setPreparing(false);}
+  }
   const [live, setLive] = useState(null);
   const [error, setError] = useState(false);
   const [cursors, setCursors] = useState([null]);
@@ -245,8 +256,10 @@ function LiveIngestion() {
       <span>Page {cursors.length} · {page?.events.length ?? 0} / 200 records</span>
       <span aria-live="polite">{number(selected.size)} selected ({selectedOnPage} on this page)</span>
       <button disabled={!selected.size} onClick={() => setSelected(new Set())}>Clear selection</button>
+      <button disabled={!selected.size || preparing} onClick={prepareTraining}>{preparing ? "Preparing…" : "Use for training"}</button>
       <button disabled={!page?.next_before} onClick={() => navigate([...cursors,page.next_before])}>Next</button>
     </div>
+    {prepareError && <p role="alert">{prepareError}</p>}
     {historyError ? <p role="alert">History could not be loaded. <button onClick={() => navigate([null])}>Back to live</button></p> : !page ? <p role="status">Loading writes…</p> :
       page.events.length ? <div className="ingestion-feed"><Table columns={[<input ref={selectAllRef} type="checkbox" aria-label="Select all rows on this page" title="Select all rows on this page" checked={allSelected} onChange={e => toggleRows(ids,e.target.checked)}/>, 'Received UTC','Timeframe','Candle open UTC','Operation','Source']}>
         {page.events.map(row => <tr key={row.id} className={selected.has(row.id) ? "ingestion-selected" : undefined}><td><input type="checkbox" aria-label={`Select ${row.timeframe} write ${row.id}`} checked={selected.has(row.id)} onChange={e => toggleRows([row.id],e.target.checked)}/></td><td>{utc(row.received_at)}</td><td>{row.timeframe}</td>

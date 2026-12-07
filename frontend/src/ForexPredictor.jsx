@@ -1,4 +1,23 @@
 import React,{useEffect,useState} from 'react';
+function SelectedTraining(){
+ const [job]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-training-selection"));
+ const [data,setData]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const url="/api/forex-training/"+job;
+ useEffect(()=>{if(!job)return;sessionStorage.setItem("forex-training-selection",job);let active=true;
+ const poll=async()=>{try{const r=await fetch(url);if(!r.ok)throw Error("Training selection unavailable");const d=await r.json();if(active)setData(d);}catch(e){if(active)setError(e.message);}};
+ poll();const timer=setInterval(poll,5000);return()=>{active=false;clearInterval(timer);};},[job]);
+ async function start(){setBusy(true);setError("");try{const r=await fetch(url,{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"Training failed");setData(old=>({...old,status:d}));}catch(e){setError(e.message);}finally{setBusy(false);}}
+ const s=data?.selection, state=data?.status?.state;
+ return <section className="panel" style={{marginBottom:16}}><h2>Training from selected database records</h2>
+ {!job?<p>Select rows in <a href="/data-health">Data Health</a> and click Use for training.</p>:<>
+ <p role="status">{state || "Loading selection…"} {error && " · "+error}</p>
+ {s&&<><p>{s.selected_events} selected events · {s.eligible_candles} unique eligible M1 candles · {s.excluded_or_duplicate_events} excluded or duplicate events.</p>
+ <p>{s.start} → {s.end}</p><p>{s.ready?"Minimum row count met; chronological partition, continuity and class checks run during training.":"Insufficient data: select at least 3000 eligible M1 candles."}</p>
+ <button disabled={!s.ready||busy||state==="RUNNING"||state==="COMPLETED"} onClick={start}>Train experimental candidate (CPU)</button>
+ <p>{data.status.detail}</p>{data.metrics&&<p>Candidate accuracy: {(data.metrics.test_accuracy*100).toFixed(2)}% · Baseline: {(data.metrics.baseline_accuracy*100).toFixed(2)}%</p>}</>}
+ <p>Current live model remains unchanged. Selected events resolve to current stored OHLC, not historical versions of updated rows.</p><a href="/data-health">Select another dataset</a></>}
+ </section>;
+}
 export default function ForexPredictor(){
  const [data,setData]=useState(null),[error,setError]=useState('');
  useEffect(()=>{let active=true,busy=false;
@@ -10,7 +29,7 @@ export default function ForexPredictor(){
  load();const timer=setInterval(load,60000);return()=>{active=false;clearInterval(timer);};},[]);
  const m=data?.metrics;
  const pct=v=>Number.isFinite(v)?(v*100).toFixed(1)+'%':'—';
- return <><section className="panel" style={{marginBottom:16}}><h2>XAUUSD · Experimental LSTM</h2>
+ return <><SelectedTraining/><section className="panel" style={{marginBottom:16}}><h2>XAUUSD · Experimental LSTM</h2>
  <p>Previous 100 closed M1 candles · next 30 minutes · ±$2 per ounce first-touch classification.</p>
  <p role="status">{error||data?.status||'Connecting…'}</p>
  <small>Monitor only. Uncalibrated model scores, not orders or validated trade signals. Same-candle ambiguous labels excluded.</small>

@@ -14,10 +14,13 @@ OUT = Path("/artifacts/forex_predictor")
 
 def main():
     parser = argparse.ArgumentParser()
+    global OUT
+    parser.add_argument("--output-dir", default=str(OUT))
     parser.add_argument("--csv", default="/input/XAUUSD_M1.csv")
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--max-rows", type=int, default=120000)
     args = parser.parse_args()
+    OUT = Path(args.output_dir)
     if not 3000 <= args.max_rows <= 250000 or not 1 <= args.epochs <= 100:
         parser.error("max-rows must be 3000..250000; epochs 1..100")
     import tensorflow as tf

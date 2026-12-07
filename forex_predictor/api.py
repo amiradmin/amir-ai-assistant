@@ -73,3 +73,69 @@ def predict():
         except Exception:
             logging.getLogger(__name__).exception("Forex model inference failed")
             return result("INFERENCE_FAILED",metrics=meta)
+
+# Explicit research training; never replaces the live model.
+import re
+import subprocess
+import sys
+from fastapi import HTTPException
+
+RESEARCH = OUT / "research"
+training_lock = threading.Lock()
+training_process = None
+
+def research_dir(job):
+    if not re.fullmatch(r"[a-f0-9]{32}", job):
+        raise HTTPException(400,"Invalid selection")
+    directory = RESEARCH / job
+    if not (directory/"selection.json").is_file():
+        raise HTTPException(404,"Selection not found")
+    return directory
+
+@app.get("/training/{job}")
+def training_status(job: str):
+    directory = research_dir(job)
+    manifest = json.loads((directory/"selection.json").read_text())
+    status = json.loads((directory/"status.json").read_text()) if (directory/"status.json").exists() else {"state":"PREPARED"}
+    if status["state"] == "RUNNING":
+        with training_lock:
+            if training_process is None or training_process.poll() is not None:
+                status = {"state":"INTERRUPTED"}
+    metrics = directory/"candidate"/"model.json"
+    return {"selection":manifest, "status":status, "metrics":json.loads(metrics.read_text()) if metrics.exists() else None}
+
+@app.post("/training/{job}")
+def start_training(job: str):
+    global training_process
+    directory = research_dir(job)
+    manifest = json.loads((directory/"selection.json").read_text())
+    if not manifest["ready"]:
+        raise HTTPException(422,"At least 3000 eligible M1 candles required")
+    if hashlib.sha256((directory/"selection.csv").read_bytes()).hexdigest() != manifest["sha256"]:
+        raise HTTPException(409,"Dataset checksum mismatch")
+    with training_lock:
+        if training_process is not None and training_process.poll() is None:
+            raise HTTPException(409,"A training job is already running")
+        if (directory/"candidate"/"model.json").exists():
+            raise HTTPException(409,"Selection already trained")
+        def save_status(state):
+            temp = directory/"status.tmp"
+            temp.write_text(json.dumps(state))
+            temp.replace(directory/"status.json")
+        save_status({"state":"RUNNING"})
+        with (directory/"training.log").open("w") as log:
+            try:
+                process = subprocess.Popen([sys.executable,"/app/train.py","--csv",str(directory/"selection.csv"),
+                    "--output-dir",str(directory/"candidate"),"--epochs","10","--max-rows",str(max(3000,manifest["eligible_candles"]))],
+                    stdout=log,stderr=subprocess.STDOUT)
+            except Exception:
+                save_status({"state":"FAILED","detail":"Could not launch trainer"})
+                raise
+        training_process = process
+        def finish():
+            code = process.wait()
+            with training_lock:
+                save_status({"state":"COMPLETED" if code==0 else "FAILED","exit_code":code,
+                    "detail":"Candidate saved separately" if code==0 else "Training failed; inspect training.log (including contiguous data and class checks)."})
+        threading.Thread(target=finish,daemon=True).start()
+    return {"state":"RUNNING"}
