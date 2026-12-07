@@ -16,6 +16,9 @@ def main():
     parser = argparse.ArgumentParser()
     global OUT
     parser.add_argument("--output-dir", default=str(OUT))
+    parser.add_argument("--base-model", type=Path)
+    parser.add_argument("--base-meta", type=Path)
+    parser.add_argument("--device", choices=["cpu","gpu"], default="cpu")
     parser.add_argument("--csv", default="/input/XAUUSD_M1.csv")
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--max-rows", type=int, default=120000)
@@ -24,6 +27,10 @@ def main():
     if not 3000 <= args.max_rows <= 250000 or not 1 <= args.epochs <= 100:
         parser.error("max-rows must be 3000..250000; epochs 1..100")
     import tensorflow as tf
+    if args.device == "gpu":
+        devices = tf.config.list_physical_devices("GPU")
+        if not devices: raise ValueError("GPU requested but unavailable")
+        for gpu in devices: tf.config.experimental.set_memory_growth(gpu, True)
     tf.keras.utils.set_random_seed(42)
     rows = deque(maxlen=args.max_rows)
     previous = None
@@ -42,6 +49,17 @@ def main():
         raise ValueError("Insufficient data")
     # Partition raw rows before constructing windows or labels.
     partitions = np.split(arr, [int(len(arr)*.64), int(len(arr)*.80)])
+    base_meta = None
+    if args.base_model:
+        base_meta = json.loads(args.base_meta.read_text())
+        if hashlib.sha256(args.base_model.read_bytes()).hexdigest() != base_meta["model_sha256"]:
+            raise ValueError("Base model checksum mismatch")
+        if (base_meta["classes"] != list(CLASSES) or base_meta["window"] != WINDOW or base_meta["horizon"] != HORIZON or base_meta["barrier"] != BARRIER):
+            raise ValueError("Base model configuration mismatch")
+        if partitions[1][0,0] <= base_meta["data_end"]:
+            raise ValueError("Fine-tuning validation and test must be strictly newer than base model data_end")
+        partitions[0] = partitions[0][partitions[0][:,0] > base_meta["data_end"]]
+        if len(partitions[0]) < WINDOW+HORIZON: raise ValueError("Not enough new training candles after base model cutoff")
     datasets = [samples(p[:,0], p[:,1:]) for p in partitions]
     (x,y),(vx,vy),(tx,ty) = datasets
     if min(map(len, (y,vy,ty))) < 100 or len(np.unique(y)) != 3:
@@ -53,7 +71,9 @@ def main():
         tf.keras.layers.Dropout(.25), tf.keras.layers.BatchNormalization(),
         tf.keras.layers.Dense(16,activation="relu"), tf.keras.layers.Dense(8,activation="relu"),
         tf.keras.layers.Dense(3,activation="softmax")])
-    model.compile(optimizer="adam",loss="sparse_categorical_crossentropy",metrics=["accuracy"])
+    if args.base_model:
+        model = tf.keras.models.load_model(args.base_model,compile=False)
+    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0001 if args.base_model else 0.001),loss="sparse_categorical_crossentropy",metrics=["accuracy"])
     model.fit(x,y,validation_data=(vx,vy),epochs=args.epochs,batch_size=64,
               callbacks=[tf.keras.callbacks.EarlyStopping(patience=3,restore_best_weights=True)])
     pred = model.predict(tx,verbose=0).argmax(axis=1)
@@ -68,6 +88,8 @@ def main():
             "data_end":int(arr[-1,0]),"samples":[len(y),len(vy),len(ty)],
             "test_accuracy":float((pred==ty).mean()),
             "baseline_accuracy":float((ty==majority).mean()),"confusion_matrix":matrix,
+            "training_method":"fine_tune" if base_meta else "new", "device":args.device,
+            "base_model_sha256":base_meta["model_sha256"] if base_meta else None,
             "validated_for_trading":False}
     tmpmeta = OUT / "candidate.json"
     tmpmeta.write_text(json.dumps(meta,indent=2))

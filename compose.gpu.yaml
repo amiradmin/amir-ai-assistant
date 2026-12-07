@@ -1,0 +1,10 @@
+services:
+  forex-predictor:
+    build:
+      context: ./forex_predictor
+      dockerfile: Dockerfile.gpu
+    gpus: all
+    environment:
+      FOREX_GPU_ENABLED: "1"
+      CUDA_VISIBLE_DEVICES: "-1"
+    mem_limit: 5g

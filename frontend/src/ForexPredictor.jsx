@@ -1,21 +1,39 @@
 import React,{useEffect,useState} from 'react';
 function SelectedTraining(){
- const [job]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-training-selection"));
+ const [job,setJob]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-training-selection"));
+ const [original,setOriginal]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-original-selection"));
+ const [source,setSource]=useState(job?"combined":"historical"),[method,setMethod]=useState("fine_tune"),[device,setDevice]=useState("gpu");
+ const [startDate,setStartDate]=useState(""),[endDate,setEndDate]=useState(""),[limit,setLimit]=useState(60000);
  const [data,setData]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
  const url="/api/forex-training/"+job;
+ useEffect(()=>{if(original)sessionStorage.setItem("forex-original-selection",original);},[original]);
  useEffect(()=>{if(!job)return;sessionStorage.setItem("forex-training-selection",job);let active=true;
  const poll=async()=>{try{const r=await fetch(url);if(!r.ok)throw Error("Training selection unavailable");const d=await r.json();if(active)setData(d);}catch(e){if(active)setError(e.message);}};
  poll();const timer=setInterval(poll,5000);return()=>{active=false;clearInterval(timer);};},[job]);
- async function start(){setBusy(true);setError("");try{const r=await fetch(url,{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"Training failed");setData(old=>({...old,status:d}));}catch(e){setError(e.message);}finally{setBusy(false);}}
- const s=data?.selection, state=data?.status?.state;
- return <section className="panel" style={{marginBottom:16}}><h2>Training from selected database records</h2>
- {!job?<p>Select rows in <a href="/data-health">Data Health</a> and click Use for training.</p>:<>
- <p role="status">{state || "Loading selection…"} {error && " · "+error}</p>
- {s&&<><p>{s.selected_events} selected events · {s.eligible_candles} unique eligible M1 candles · {s.excluded_or_duplicate_events} excluded or duplicate events.</p>
- <p>{s.start} → {s.end}</p><p>{s.ready?"Minimum row count met; chronological partition, continuity and class checks run during training.":"Insufficient data: select at least 3000 eligible M1 candles."}</p>
- <button disabled={!s.ready||busy||state==="RUNNING"||state==="COMPLETED"} onClick={start}>Train experimental candidate (CPU)</button>
+ async function prepare(){setBusy(true);setError("");try{
+ const r=await fetch("/api/data-health/training-selection",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({source,selection:source==="historical"?null:original,limit:Number(limit),start:startDate||null,end:endDate||null})});
+ const d=await r.json();if(!r.ok)throw Error(d.detail||"Preparation failed");setData(null);setJob(d.job);
+ window.history.replaceState(null,"","/forex-predictor?selection="+d.job);
+ }catch(e){setError(e.message);}finally{setBusy(false);}}
+ async function start(){setBusy(true);setError("");try{const r=await fetch(url+"?method="+method+"&device="+device,{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"Training failed");setData(old=>({...old,status:d}));}catch(e){setError(e.message);}finally{setBusy(false);}}
+ const s=data?.selection,state=data?.status?.state;
+ return <section className="panel" style={{marginBottom:16}}><h2>Model Training Center</h2>
+ <p>Prepare a separate research dataset from closed XAUUSD M1 candles. Active prediction model stays unchanged.</p>
+ <div className="cards">
+ <label>Data source<select value={source} onChange={e=>setSource(e.target.value)}><option value="historical">Historical database</option><option value="selected" disabled={!original}>Selected records</option><option value="combined" disabled={!original}>Historical + selected</option></select></label>
+ <label>Start UTC (optional)<input type="datetime-local" value={startDate} onChange={e=>setStartDate(e.target.value)}/></label>
+ <label>End UTC (exclusive)<input type="datetime-local" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label>
+ <label>Maximum historical rows<input type="number" min="3000" max="120000" value={limit} onChange={e=>setLimit(e.target.value)}/></label>
+ </div><button disabled={busy||state==="RUNNING"} onClick={prepare}>Prepare dataset</button> <a href="/data-health">Select live records</a>
+ <p role="status">{state||"No dataset prepared"} {error&&" · "+error}</p>
+ {s&&<><p>{s.eligible_candles} eligible M1 candles · {s.start} → {s.end}</p>
+ <p>{s.ready?"Minimum row count met; continuity and class checks run during training.":"At least 3000 eligible M1 candles required."}</p>
+ <div className="cards"><label>Training method<select value={method} onChange={e=>setMethod(e.target.value)}><option value="new">Train new model</option><option value="fine_tune">Fine-tune active model (new data only)</option></select></label>
+ <label>Device<select value={device} onChange={e=>setDevice(e.target.value)}><option value="cpu">CPU</option><option value="gpu">NVIDIA GPU</option></select></label></div>
+ {method==="fine_tune"&&<p>Training, validation and test require candles newer than the active model cutoff. Older rows are not used to fine-tune.</p>}
+ {device==="gpu"&&!data.gpu_enabled&&<p>GPU not enabled. Deploy GPU override or select CPU.</p>}
+ <button disabled={!s.ready||busy||state==="RUNNING"||state==="COMPLETED"||(device==="gpu"&&!data.gpu_enabled)} onClick={start}>Train experimental candidate</button>
  <p>{data.status.detail}</p>{data.metrics&&<p>Candidate accuracy: {(data.metrics.test_accuracy*100).toFixed(2)}% · Baseline: {(data.metrics.baseline_accuracy*100).toFixed(2)}%</p>}</>}
- <p>Current live model remains unchanged. Selected events resolve to current stored OHLC, not historical versions of updated rows.</p><a href="/data-health">Select another dataset</a></>}
  </section>;
 }
 export default function ForexPredictor(){

@@ -102,10 +102,14 @@ def training_status(job: str):
             if training_process is None or training_process.poll() is not None:
                 status = {"state":"INTERRUPTED"}
     metrics = directory/"candidate"/"model.json"
-    return {"selection":manifest, "status":status, "metrics":json.loads(metrics.read_text()) if metrics.exists() else None}
+    return {"gpu_enabled":os.getenv("FOREX_GPU_ENABLED")=="1","selection":manifest, "status":status, "metrics":json.loads(metrics.read_text()) if metrics.exists() else None}
 
 @app.post("/training/{job}")
-def start_training(job: str):
+def start_training(job: str, method: str = "new", device: str = "cpu"):
+    if method not in ("new","fine_tune") or device not in ("cpu","gpu"):
+        raise HTTPException(400,"Invalid training settings")
+    if device == "gpu" and os.getenv("FOREX_GPU_ENABLED") != "1":
+        raise HTTPException(422,"GPU profile not enabled")
     global training_process
     directory = research_dir(job)
     manifest = json.loads((directory/"selection.json").read_text())
@@ -122,11 +126,18 @@ def start_training(job: str):
             temp = directory/"status.tmp"
             temp.write_text(json.dumps(state))
             temp.replace(directory/"status.json")
-        save_status({"state":"RUNNING"})
+        extra = ["--device",device]
+        if method == "fine_tune":
+            import shutil
+            for name in ("model.keras","model.json"):
+                shutil.copyfile(OUT/name,directory/("base-"+name))
+            extra += ["--base-model",str(directory/"base-model.keras"),"--base-meta",str(directory/"base-model.json")]
+        save_status({"state":"RUNNING","method":method,"device":device})
         with (directory/"training.log").open("w") as log:
             try:
                 process = subprocess.Popen([sys.executable,"/app/train.py","--csv",str(directory/"selection.csv"),
-                    "--output-dir",str(directory/"candidate"),"--epochs","10","--max-rows",str(max(3000,manifest["eligible_candles"]))],
+                    "--output-dir",str(directory/"candidate"),"--epochs","10","--max-rows",str(max(3000,manifest["eligible_candles"])),*extra],
+                    env={**os.environ,"CUDA_VISIBLE_DEVICES":"-1" if device=="cpu" else "0","TF_FORCE_GPU_ALLOW_GROWTH":"true"},
                     stdout=log,stderr=subprocess.STDOUT)
             except Exception:
                 save_status({"state":"FAILED","detail":"Could not launch trainer"})
