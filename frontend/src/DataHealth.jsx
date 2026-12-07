@@ -161,7 +161,7 @@ function Recovery({recovery}) {
 }
 
 function LiveIngestion() {
-  const [minutes, setMinutes] = useState(4);
+  const minutes = 4;
   const [live, setLive] = useState(null);
   const [error, setError] = useState(false);
   const [cursors, setCursors] = useState([null]);
@@ -209,9 +209,7 @@ function LiveIngestion() {
   return <section className="panel ingestion-monitor">
     <div className="heading"><h2>Live database ingestion</h2>
       <span className={error ? 'intel-warn' : 'green'}><i className={error || !live ? '' : 'ingestion-dot'}/>{error ? 'Refresh failed · counts may be stale' : live ? 'Live · polling every 5s' : 'Connecting…'}</span>
-      <select aria-label="Ingestion count window" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
-        {[1,4,5,15,30,60].map(n => <option key={n} value={n}>Last {n} min</option>)}
-      </select>
+      <span className="pill">Rolling 4 minutes</span>
     </div>
     <p>Committed candle writes · {live?.symbol ?? 'XAUUSD_l'} · rolling {minutes}-minute counters. History is independent of this window.</p>
     {counts && <>
