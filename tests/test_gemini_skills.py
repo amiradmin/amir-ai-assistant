@@ -14,6 +14,7 @@ def test_groq_report(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY","test")
     monkeypatch.setenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b")
     data={key:"Research only" for key in engine.SKILLS}
+    data["timeframes"]={tf:{"score":30,"reason":"Example"} for tf in engine.TIMEFRAMES}
     def fake(req,timeout):
         assert req.full_url=="https://api.groq.com/openai/v1/chat/completions"
         assert req.get_header("Authorization")=="Bearer test"
@@ -21,4 +22,17 @@ def test_groq_report(monkeypatch):
         return BytesIO(json.dumps({"choices":[{"finish_reason":"stop","message":{"content":json.dumps(data)}}]}).encode())
     monkeypatch.setattr(engine,"urlopen",fake)
     report=engine.analyze({"symbol":"XAUUSD_l"},provider="groq")
-    assert report["provider"]=="groq" and report["analysis"]==data
+    assert report["provider"]=="groq" and report["analysis"]=={k:data[k] for k in engine.SKILLS}
+    assert all(v["score"] is None for v in report["timeframes"].values())
+
+
+def test_timeframe_validation():
+    import pytest
+    from assistant.gemini.engine import validate_timeframes,TIMEFRAMES
+    values={tf:{"score":25,"reason":"Historical alignment"} for tf in TIMEFRAMES}
+    frame=dict(status="AVAILABLE",as_of="2026-12-07T10:00:00+00:00",stale=False,close=10,ema10=10,ema20=9,ema50=8,rsi14=55,adx14=20,macd_histogram=1)
+    result=validate_timeframes(values,{"technical":{"M15":frame}})
+    assert result["M15"]["score"]==25
+    assert result["H1"]["score"] is None
+    values["H4"]["score"]=101
+    with pytest.raises(ValueError):validate_timeframes(values,{})
