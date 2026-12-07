@@ -13,8 +13,30 @@ function Chart({bars}) {
  const w=900,h=330,lo=Math.min(...bars.map(b=>b.low)),hi=Math.max(...bars.map(b=>b.high)),y=v=>15+(hi-v)/(hi-lo||1)*280,dx=820/bars.length;
  return <svg viewBox="0 0 900 330" width="100%" role="img" aria-label="Closed candle chart">{Array.from({length:6},(_,i)=>{let v=lo+(hi-lo)*i/5;return <g key={i}><line x1="0" x2="825" y1={y(v)} y2={y(v)} stroke="#26303e"/><text x="830" y={y(v)+4} fill="#8996a9" fontSize="11">{fmt(v)}</text></g>})}{bars.map((b,i)=>{let x=i*dx+dx/2,c=b.close>=b.open?'#20c997':'#f05268';return <g key={b.time}><line x1={x} x2={x} y1={y(b.high)} y2={y(b.low)} stroke={c}/><rect x={x-dx*.32} y={Math.min(y(b.open),y(b.close))} width={Math.max(1,dx*.64)} height={Math.max(1,Math.abs(y(b.open)-y(b.close)))} fill={c}/></g>})}<text x="8" y="320" fill="#8996a9" fontSize="11">{new Date(bars[0].time*1000).toISOString().slice(0,16)} UTC</text></svg>
 }
+const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Data Health':'/data-health','Forex Predictor':'/forex-predictor'});
+const pageFromPath = () => Object.keys(routes).find(name => routes[name] === window.location.pathname.replace(/\\/$/, '')) || 'Dashboard';
+function usePageRoute() {
+ const [page, updatePage] = useState(pageFromPath);
+ useEffect(() => {
+  const sync = () => {
+   const name = pageFromPath();
+   if (window.location.pathname !== routes[name]) window.history.replaceState(null, '', routes[name] + window.location.search + window.location.hash);
+   updatePage(name);
+  };
+  sync();
+  window.addEventListener('popstate', sync);
+  return () => window.removeEventListener('popstate', sync);
+ }, []);
+ useEffect(() => { document.title = page + ' | Amir AI Assistant'; }, [page]);
+ function setPage(name) {
+  if (!Object.hasOwn(routes, name)) return;
+  if (window.location.pathname !== routes[name]) window.history.pushState(null, '', routes[name]);
+  updatePage(name);
+ }
+ return [page, setPage];
+}
 function App(){
- const [page,setPage]=useState('Dashboard'),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState(''),[filter,setFilter]=useState('All');
+ const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState(''),[filter,setFilter]=useState('All');
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
  const [brain,setBrain]=useState(null); useEffect(()=>{if(page!=='AI Signals')return;let active=true;async function refresh(){try{const r=await fetch('/api/prediction');const d=await r.json();if(active)setBrain(d)}catch{if(active)setBrain({reason:'API_UNAVAILABLE'})}}refresh();const timer=setInterval(refresh,60000);return()=>{active=false;clearInterval(timer)}},[page]);
