@@ -33,3 +33,7 @@
 @media(max-width:1000px){ .ingestion-grid {grid-template-columns:repeat(3,minmax(0,1fr));} }
 @media(max-width:600px){ .ingestion-grid {grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media(prefers-reduced-motion:reduce){ .ingestion-dot,.ingestion-last {animation:none;} }
+
+.ingestion-feed th:first-child,.ingestion-feed td:first-child { min-width:44px; width:44px; text-align:center; }
+.ingestion-feed input[type="checkbox"] { width:16px; height:16px; accent-color:#20c997; cursor:pointer; vertical-align:middle; }
+.ingestion-feed tr.ingestion-selected td { background:#20c99712; }

@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import './dataHealth.css';
 
 const label = value => value?.replaceAll('_', ' ') ?? '—';
@@ -34,7 +34,7 @@ async function read(path, signal) {
 
 function Table({columns, children}) {
   return <div className="health-table"><table>
-    <thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+    <thead><tr>{columns.map((column, index) => <th scope="col" key={index}>{column}</th>)}</tr></thead>
     <tbody>{children}</tbody>
   </table></div>;
 }
@@ -162,6 +162,8 @@ function Recovery({recovery}) {
 
 function LiveIngestion() {
   const minutes = 4;
+  const [selected, setSelected] = useState(() => new Set());
+  const selectAllRef = useRef(null);
   const [live, setLive] = useState(null);
   const [error, setError] = useState(false);
   const [cursors, setCursors] = useState([null]);
@@ -204,6 +206,19 @@ function LiveIngestion() {
     setCursors(next);
   }
   const page = before ? history : live;
+  const ids = (page?.events ?? []).map(row => row.id);
+  const selectedOnPage = ids.filter(id => selected.has(id)).length;
+  const allSelected = ids.length > 0 && selectedOnPage === ids.length;
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedOnPage > 0 && !allSelected;
+  }, [selectedOnPage, allSelected, page]);
+  function toggleRows(rowIds, checked) {
+    setSelected(previous => {
+      const next = new Set(previous);
+      rowIds.forEach(id => checked ? next.add(id) : next.delete(id));
+      return next;
+    });
+  }
   const counts = live?.minutes === minutes ? live.counts : null;
   const age = value => value ? Math.max(0, Math.floor((now - new Date(value).getTime()) / 1000)) : null;
   return <section className="panel ingestion-monitor">
@@ -228,11 +243,13 @@ function LiveIngestion() {
       <button disabled={!before} onClick={() => navigate([null])}>Back to live</button>
       <button disabled={!before} onClick={() => navigate(cursors.slice(0,-1))}>Previous</button>
       <span>Page {cursors.length} · {page?.events.length ?? 0} / 200 records</span>
+      <span aria-live="polite">{number(selected.size)} selected ({selectedOnPage} on this page)</span>
+      <button disabled={!selected.size} onClick={() => setSelected(new Set())}>Clear selection</button>
       <button disabled={!page?.next_before} onClick={() => navigate([...cursors,page.next_before])}>Next</button>
     </div>
     {historyError ? <p role="alert">History could not be loaded. <button onClick={() => navigate([null])}>Back to live</button></p> : !page ? <p role="status">Loading writes…</p> :
-      page.events.length ? <div className="ingestion-feed"><Table columns={['Received UTC','Timeframe','Candle open UTC','Operation','Source']}>
-        {page.events.map(row => <tr key={row.id}><td>{utc(row.received_at)}</td><td>{row.timeframe}</td>
+      page.events.length ? <div className="ingestion-feed"><Table columns={[<input ref={selectAllRef} type="checkbox" aria-label="Select all rows on this page" title="Select all rows on this page" checked={allSelected} onChange={e => toggleRows(ids,e.target.checked)}/>, 'Received UTC','Timeframe','Candle open UTC','Operation','Source']}>
+        {page.events.map(row => <tr key={row.id} className={selected.has(row.id) ? "ingestion-selected" : undefined}><td><input type="checkbox" aria-label={`Select ${row.timeframe} write ${row.id}`} checked={selected.has(row.id)} onChange={e => toggleRows([row.id],e.target.checked)}/></td><td>{utc(row.received_at)}</td><td>{row.timeframe}</td>
           <td>{utc(row.candle_open)}</td><td className={row.operation === 'INSERT' ? 'green' : ''}>{row.operation}</td>
           <td>{label(row.source)}</td></tr>)}</Table></div> : <p>No recorded writes yet.</p>}
   </section>;
