@@ -26,6 +26,7 @@ def prepare_training(request):
     ids=list(set(ids))
     parent=d.get("selection")
     selected={}
+    parent_events=0
     if parent and mode!="historical":
         import re
         if not isinstance(parent,str) or not re.fullmatch(r"[a-f0-9]{32}",parent):
@@ -34,6 +35,7 @@ def prepare_training(request):
         if not p.is_file():
             return Response({"detail":"Selection not found"},status=404)
         manifest=json.loads((p.parent/"selection.json").read_text())
+        parent_events=manifest.get("selected_events",0)
         if hashlib.sha256(p.read_bytes()).hexdigest()!=manifest["sha256"]:
             return Response({"detail":"Selection checksum mismatch"},status=409)
         with p.open() as f:
@@ -82,7 +84,7 @@ def prepare_training(request):
         writer=csv.writer(out)
         writer.writerow(["time","open","high","low","close"])
         writer.writerows((row[0].isoformat(),*row[1:]) for row in rows)
-    manifest={"job":job,"source":mode,"selected_events":len(ids) if not parent else manifest.get("selected_events",0),
+    manifest={"job":job,"source":mode,"selected_events":len(ids)+parent_events,
         "selected_candles":len(selected),"historical_candles":len(historical),"eligible_candles":len(rows),
         "excluded_or_duplicate_events":max(0,len(ids)-len(selected)),"start":rows[0][0].isoformat(),
         "end":rows[-1][0].isoformat(),"sha256":hashlib.sha256(path.read_bytes()).hexdigest(),

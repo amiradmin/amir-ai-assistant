@@ -1,14 +1,14 @@
 import React,{useEffect,useState} from 'react';
 function SelectedTraining(){
  const [job,setJob]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-training-selection"));
- const [original,setOriginal]=useState(()=>new URLSearchParams(location.search).get("selection") || sessionStorage.getItem("forex-original-selection"));
+ const [original,setOriginal]=useState(()=>sessionStorage.getItem("forex-original-selection"));
  const [source,setSource]=useState(job?"combined":"historical"),[method,setMethod]=useState("fine_tune"),[device,setDevice]=useState("gpu");
  const [startDate,setStartDate]=useState(""),[endDate,setEndDate]=useState(""),[limit,setLimit]=useState(60000);
  const [data,setData]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
  const url="/api/forex-training/"+job;
  useEffect(()=>{if(original)sessionStorage.setItem("forex-original-selection",original);},[original]);
  useEffect(()=>{if(!job)return;sessionStorage.setItem("forex-training-selection",job);let active=true;
- const poll=async()=>{try{const r=await fetch(url);if(!r.ok)throw Error("Training selection unavailable");const d=await r.json();if(active)setData(d);}catch(e){if(active)setError(e.message);}};
+ const poll=async()=>{try{const r=await fetch(url);if(!r.ok)throw Error("Training selection unavailable");const d=await r.json();if(active){setData(d);if(!d.selection.source || d.selection.source==="selected")setOriginal(d.selection.job);}}catch(e){if(active)setError(e.message);}};
  poll();const timer=setInterval(poll,5000);return()=>{active=false;clearInterval(timer);};},[job]);
  async function prepare(){setBusy(true);setError("");try{
  const r=await fetch("/api/data-health/training-selection",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({source,selection:source==="historical"?null:original,limit:Number(limit),start:startDate||null,end:endDate||null})});

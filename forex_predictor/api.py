@@ -149,4 +149,4 @@ def start_training(job: str, method: str = "new", device: str = "cpu"):
                 save_status({"state":"COMPLETED" if code==0 else "FAILED","exit_code":code,
                     "detail":"Candidate saved separately" if code==0 else "Training failed; inspect training.log (including contiguous data and class checks)."})
         threading.Thread(target=finish,daemon=True).start()
-    return {"state":"RUNNING"}
+    return {"state":"RUNNING","method":method,"device":device}
