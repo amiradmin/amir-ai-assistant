@@ -10,6 +10,7 @@ from assistant.sentiment import headlines,analyze
 def sentiment(request):
     if request.method=="POST" and request.content_type!="application/json":
         return Response({"reason":"JSON_REQUIRED"},status=415)
+    stage="database"
     try:
         with connection() as conn:
             if request.method=="POST":
@@ -27,15 +28,22 @@ def sentiment(request):
             conn.execute("INSERT INTO sentiment_attempt(id,attempted_at) VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             # Commit cooldown before external requests, including failed requests.
             conn.commit()
+        stage="news_feed"
         items=headlines()
         if not items:return Response({"reason":"NO_RECENT_HEADLINES"},status=503)
+        stage="gemini_model"
         data=analyze(items)
+        stage="save_result"
         now=datetime.now(timezone.utc)
         with connection() as conn:
             conn.execute("INSERT INTO sentiment_history(created_at,payload) VALUES(%s,%s::jsonb)",(now,json.dumps(data)))
         return Response(dict(data,created_at=now.isoformat(),cached=False,stale=False))
     except HTTPError as exc:
-        return Response({"reason":"UPSTREAM_HTTP_"+str(exc.code)},status=503)
+        logging.getLogger(__name__).warning("Sentiment %s upstream HTTP %s",stage,exc.code)
+        return Response({"reason":"UPSTREAM_HTTP_"+str(exc.code),"stage":stage},status=503)
+    except TimeoutError:
+        logging.getLogger(__name__).warning("Sentiment %s timed out",stage)
+        return Response({"reason":"UPSTREAM_TIMEOUT","stage":stage},status=503)
     except Exception as exc:
-        logging.getLogger(__name__).warning("Sentiment unavailable: %s",type(exc).__name__)
-        return Response({"reason":"SENTIMENT_UNAVAILABLE"},status=503)
+        logging.getLogger(__name__).warning("Sentiment %s unavailable: %s",stage,type(exc).__name__)
+        return Response({"reason":"SENTIMENT_UNAVAILABLE","stage":stage},status=503)
