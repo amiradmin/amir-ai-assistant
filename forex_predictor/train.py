@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser()
     global OUT
     parser.add_argument("--output-dir", default=str(OUT))
+    parser.add_argument("--progress-file", type=Path)
     parser.add_argument("--base-model", type=Path)
     parser.add_argument("--base-meta", type=Path)
     parser.add_argument("--device", choices=["cpu","gpu"], default="cpu")
@@ -26,6 +27,12 @@ def main():
     OUT = Path(args.output_dir)
     if not 3000 <= args.max_rows <= 250000 or not 1 <= args.epochs <= 100:
         parser.error("max-rows must be 3000..250000; epochs 1..100")
+    def progress(stage, **fields):
+        if args.progress_file:
+            tmp = args.progress_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"stage":stage,"epochs":args.epochs,**fields}, allow_nan=False))
+            tmp.replace(args.progress_file)
+    progress("Checking dataset")
     import tensorflow as tf
     if args.device == "gpu":
         devices = tf.config.list_physical_devices("GPU")
@@ -60,6 +67,7 @@ def main():
             raise ValueError("Fine-tuning validation and test must be strictly newer than base model data_end")
         partitions[0] = partitions[0][partitions[0][:,0] > base_meta["data_end"]]
         if len(partitions[0]) < WINDOW+HORIZON: raise ValueError("Not enough new training candles after base model cutoff")
+    progress("Building training windows")
     datasets = [samples(p[:,0], p[:,1:]) for p in partitions]
     (x,y),(vx,vy),(tx,ty) = datasets
     if min(map(len, (y,vy,ty))) < 100 or len(np.unique(y)) != 3:
@@ -74,13 +82,26 @@ def main():
     if args.base_model:
         model = tf.keras.models.load_model(args.base_model,compile=False)
     model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0001 if args.base_model else 0.001),loss="sparse_categorical_crossentropy",metrics=["accuracy"])
+    class Progress(tf.keras.callbacks.Callback):
+        def on_epoch_begin(self, epoch, logs=None):
+            self.epoch = epoch
+            progress("Training", epoch=epoch+1, completed_epochs=epoch, batch=0, batches=self.params.get("steps") or 1)
+        def on_train_batch_end(self, batch, logs=None):
+            steps = self.params.get("steps") or 1
+            if batch % 20 == 0 or batch+1 == steps:
+                progress("Training", epoch=self.epoch+1, completed_epochs=self.epoch, batch=batch+1, batches=steps)
+        def on_epoch_end(self, epoch, logs=None):
+            metrics = {k:float(v) for k,v in (logs or {}).items() if np.isfinite(v)}
+            progress("Epoch completed", epoch=epoch+1, completed_epochs=epoch+1, metrics=metrics)
     model.fit(x,y,validation_data=(vx,vy),epochs=args.epochs,batch_size=64,
-              callbacks=[tf.keras.callbacks.EarlyStopping(patience=3,restore_best_weights=True)])
+              callbacks=[Progress(),tf.keras.callbacks.EarlyStopping(patience=3,restore_best_weights=True)])
+    progress("Evaluating held-out test data")
     pred = model.predict(tx,verbose=0).argmax(axis=1)
     majority = int(np.bincount(y,minlength=3).argmax())
     matrix = [[int(((ty==i)&(pred==j)).sum()) for j in range(3)] for i in range(3)]
     OUT.mkdir(parents=True,exist_ok=True)
     temp = OUT / "candidate.keras"
+    progress("Saving candidate")
     model.save(temp)
     digest = hashlib.sha256(temp.read_bytes()).hexdigest()
     meta = {"classes":list(CLASSES),"window":WINDOW,"horizon":HORIZON,"barrier":BARRIER,
@@ -95,6 +116,7 @@ def main():
     tmpmeta.write_text(json.dumps(meta,indent=2))
     os.replace(temp,OUT/"model.keras")
     os.replace(tmpmeta,OUT/"model.json")
+    progress("Completed")
     print(json.dumps(meta,indent=2))
 
 if __name__ == "__main__":

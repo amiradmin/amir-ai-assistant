@@ -83,6 +83,7 @@ from fastapi import HTTPException
 RESEARCH = OUT / "research"
 training_lock = threading.Lock()
 training_process = None
+training_job = None
 
 def research_dir(job):
     if not re.fullmatch(r"[a-f0-9]{32}", job):
@@ -99,10 +100,12 @@ def training_status(job: str):
     status = json.loads((directory/"status.json").read_text()) if (directory/"status.json").exists() else {"state":"PREPARED"}
     if status["state"] == "RUNNING":
         with training_lock:
-            if training_process is None or training_process.poll() is not None:
+            if training_process is None or training_job != job:
                 status = {"state":"INTERRUPTED"}
     metrics = directory/"candidate"/"model.json"
-    return {"gpu_enabled":os.getenv("FOREX_GPU_ENABLED")=="1","selection":manifest, "status":status, "metrics":json.loads(metrics.read_text()) if metrics.exists() else None}
+    progress_file = directory/"progress.json"
+    progress = json.loads(progress_file.read_text()) if progress_file.exists() else None
+    return {"progress":progress,"gpu_enabled":os.getenv("FOREX_GPU_ENABLED")=="1","selection":manifest, "status":status, "metrics":json.loads(metrics.read_text()) if metrics.exists() else None}
 
 @app.post("/training/{job}")
 def start_training(job: str, method: str = "new", device: str = "cpu"):
@@ -110,7 +113,7 @@ def start_training(job: str, method: str = "new", device: str = "cpu"):
         raise HTTPException(400,"Invalid training settings")
     if device == "gpu" and os.getenv("FOREX_GPU_ENABLED") != "1":
         raise HTTPException(422,"GPU profile not enabled")
-    global training_process
+    global training_process, training_job
     directory = research_dir(job)
     manifest = json.loads((directory/"selection.json").read_text())
     if not manifest["ready"]:
@@ -132,21 +135,28 @@ def start_training(job: str, method: str = "new", device: str = "cpu"):
             for name in ("model.keras","model.json"):
                 shutil.copyfile(OUT/name,directory/("base-"+name))
             extra += ["--base-model",str(directory/"base-model.keras"),"--base-meta",str(directory/"base-model.json")]
+        (directory/"progress.json").unlink(missing_ok=True)
         save_status({"state":"RUNNING","method":method,"device":device})
         with (directory/"training.log").open("w") as log:
             try:
                 process = subprocess.Popen([sys.executable,"/app/train.py","--csv",str(directory/"selection.csv"),
-                    "--output-dir",str(directory/"candidate"),"--epochs","10","--max-rows",str(max(3000,manifest["eligible_candles"])),*extra],
+                    "--output-dir",str(directory/"candidate"),"--progress-file",str(directory/"progress.json"),"--epochs","10","--max-rows",str(max(3000,manifest["eligible_candles"])),*extra],
                     env={**os.environ,"CUDA_VISIBLE_DEVICES":"-1" if device=="cpu" else "0","TF_FORCE_GPU_ALLOW_GROWTH":"true"},
                     stdout=log,stderr=subprocess.STDOUT)
             except Exception:
                 save_status({"state":"FAILED","detail":"Could not launch trainer"})
                 raise
         training_process = process
+        training_job = job
         def finish():
             code = process.wait()
             with training_lock:
-                save_status({"state":"COMPLETED" if code==0 else "FAILED","exit_code":code,
-                    "detail":"Candidate saved separately" if code==0 else "Training failed; inspect training.log (including contiguous data and class checks)."})
+                detail = "Candidate saved separately"
+                if code != 0:
+                    with (directory/"training.log").open("rb") as log:
+                        log.seek(max(0,log.seek(0,2)-8192))
+                        lines = log.read().decode("utf-8",errors="replace").splitlines()
+                    detail = next((line[:500] for line in reversed(lines) if line.startswith(("ValueError:","RuntimeError:","ResourceExhaustedError:","tensorflow.python.framework.errors_impl."))), "Training failed (exit code %s). Inspect training.log." % code)
+                save_status({"state":"COMPLETED" if code==0 else "FAILED","exit_code":code,"method":method,"device":device,"detail":detail})
         threading.Thread(target=finish,daemon=True).start()
     return {"state":"RUNNING","method":method,"device":device}
