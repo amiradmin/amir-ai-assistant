@@ -1,0 +1,28 @@
+.planner{display:flex;flex-direction:column;gap:15px}
+.planner h2{margin-bottom:5px}
+.planner p{margin:0;line-height:1.45}
+.planner-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.planner-badge{white-space:nowrap;color:#56d9ad;background:#16332f;border:1px solid #285a4d;border-radius:20px;padding:5px 9px;font-size:11px}
+.planner-quote{background:#0d1724;border:1px solid #29415b;border-radius:9px;padding:13px}
+.planner-quote-label{font-size:12px;color:#93b4d7;margin-bottom:8px}
+.planner-quote-prices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:9px}
+.planner-quote-prices span{display:grid;gap:3px;color:#aab7ca;font-size:12px}
+.planner-quote-prices strong{color:#eef5ff;font-size:18px;font-variant-numeric:tabular-nums}
+.planner-direction{margin:0;padding:0;border:0}
+.planner-direction legend{color:#b4c3d6;font-size:12px;margin-bottom:8px}
+.planner-side-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.planner-side-buttons button{justify-content:center;min-height:39px}
+.planner-entry-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.planner-entry-heading label,.planner-levels label{color:#dbe5f2;font-weight:600;font-size:13px}
+.planner-entry-heading span,.planner-levels label span{color:#8595ac;font-weight:400;font-size:11px}
+.planner-use-quote{font-size:12px;padding:6px 9px}
+.planner-use-quote:disabled{opacity:.5;cursor:not-allowed}
+.planner input{width:100%;font-size:15px;font-variant-numeric:tabular-nums}
+.planner input:focus-visible,.planner button:focus-visible{outline:2px solid #7bb4ff;outline-offset:2px}
+.planner-hint{margin-top:-9px;line-height:1.4}
+.planner-levels{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.planner-levels label{display:grid;gap:8px;margin:0}
+.planner-result{border-top:1px solid #2b394b;border-bottom:1px solid #2b394b;padding:13px 0}
+.planner-result strong{display:block;color:#eaf3ff;font-size:23px;margin:4px 0}
+.planner-result p,.planner-footnote{font-size:12px;line-height:1.5}
+@media(max-width:550px){.planner-heading,.planner-entry-heading{align-items:flex-start}.planner-levels{grid-template-columns:1fr}}

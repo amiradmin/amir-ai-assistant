@@ -1,12 +1,13 @@
 #property strict
+#property version "1.00"
 // Market-data collector only. No trade functions.
 input string Endpoint="http://127.0.0.1:8030/bars";
 input string CollectorToken="";
 input int ServerUtcOffsetMinutes=120; // Set broker historical offset correctly; DST requires separate handling.
-input int HistoryBars=600;
-ENUM_TIMEFRAMES frames[]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_H1};
-string names[]={"M1","M5","M15","H1"};
-datetime sent[4];
+// Current closed candle only. Historical bars use the separate verified recovery path.
+ENUM_TIMEFRAMES frames[]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_H1,PERIOD_H4};
+string names[]={"M1","M5","M15","H1","H4"};
+datetime sent[5];
 int OnInit(){
    if(CollectorToken=="" || (ServerUtcOffsetMinutes!=120 && ServerUtcOffsetMinutes!=180)) return INIT_PARAMETERS_INCORRECT;
    EventSetTimer(15);
@@ -14,10 +15,10 @@ int OnInit(){
 }
 void OnDeinit(const int reason){EventKillTimer();}
 void OnTimer(){
-   for(int f=0;f<4;f++){
+   for(int f=0;f<5;f++){
       MqlRates rates[];
       ArraySetAsSeries(rates,true);
-      int count=CopyRates(_Symbol,frames[f],1,MathMin(1000,MathMax(1,HistoryBars)),rates);
+      int count=CopyRates(_Symbol,frames[f],1,1,rates);
       if(count<=0 || rates[0].time==sent[f]) continue;
       string body="[";
       int included=0;
@@ -33,11 +34,13 @@ void OnTimer(){
       }
       body+="]";
       char data[],result[];
-      string headers="Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",response;
+      string headers="Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+
+         "\r\nX-Server-Utc-Offset-Minutes: "+(string)ServerUtcOffsetMinutes+"\r\n",response;
       int size=StringToCharArray(body,data,0,WHOLE_ARRAY,CP_UTF8);
       if(size>0) ArrayResize(data,size-1);
       int status=WebRequest("POST",Endpoint,headers,5000,data,result,response);
       if(status==200) sent[f]=rates[0].time;
-      else Print("Collector HTTP status ",status," error ",GetLastError());
+      else if(status!=503) Print("Collector HTTP status ",status," error ",GetLastError(),
+         " response ",CharArrayToString(result,0,WHOLE_ARRAY,CP_UTF8));
    }
 }

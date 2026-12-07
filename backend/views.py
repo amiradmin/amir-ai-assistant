@@ -1,8 +1,12 @@
 import math, os, secrets
+from datetime import datetime, timezone
 from rest_framework import serializers
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+from psycopg.rows import dict_row
 from assistant import timescale_store as store
+from assistant.live_ingest import verified_live_bars
+from .recovery_clock import clock_state
 
 class BarSerializer(serializers.Serializer):
     symbol = serializers.RegexField(r"^[A-Za-z0-9_.-]{1,32}$")
@@ -21,8 +25,6 @@ class BarSerializer(serializers.Serializer):
 
 @api_view(["POST"])
 def ingest(request):
-    if os.getenv("AMIR_UTC_COLLECTOR_ENABLED","0")!="1":
-        return Response({"detail":"Collector disabled pending UTC verification"},status=503)
     token=os.getenv("AMIR_COLLECTOR_TOKEN","")
     if not token or not secrets.compare_digest(token,request.headers.get("X-Collector-Token","")):
         return Response({"detail":"Unauthorized"},status=401)
@@ -31,7 +33,14 @@ def ingest(request):
     s=BarSerializer(data=request.data,many=True)
     if not s.is_valid():
         return Response({"detail":s.errors},status=422)
+    try:
+        offset=int(request.headers.get("X-Server-Utc-Offset-Minutes",""))
+    except ValueError:
+        offset=None
     with store.connection() as conn:
+        conn.row_factory = dict_row
+        if not verified_live_bars(s.validated_data,offset,clock_state(conn),datetime.now(timezone.utc)):
+            return Response({"detail":"Waiting for verified broker UTC clock or recent closed bars"},status=503)
         count=store.upsert_bars(conn,s.validated_data)
     return Response({"accepted":count})
 

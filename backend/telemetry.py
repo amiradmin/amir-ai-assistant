@@ -58,9 +58,12 @@ def account(request):
     with connection() as conn:
         rows=conn.execute("SELECT received_at,payload FROM ea_snapshot ORDER BY received_at DESC LIMIT 2").fetchall()
     if not rows:return Response({"status":"NO_EA","execution_enabled":False})
-    if len(rows)>1:return Response({"status":"MULTIPLE_ACCOUNTS","execution_enabled":False})
-    received,a=rows[0]
     now=datetime.now(timezone.utc)
+    # A previous login remains in the table; only concurrent fresh accounts are ambiguous.
+    active=[(received,a) for received,a in rows if 0<=(now-received).total_seconds()<=45 and a["connected"]]
+    if len(active)>1:
+        return Response({"status":"MULTIPLE_ACCOUNTS","execution_enabled":False})
+    received,a=active[0] if active else rows[0]
     age=max(0,(now-received).total_seconds())
     quote_age=now.timestamp()-a["quote_time"]
     return Response({"status":"CONNECTED" if age<=45 and a["connected"] else "STALE",
