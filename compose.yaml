@@ -38,6 +38,7 @@ services:
     environment:
       HOME: /tmp
       AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
+      SENTIMENT_AUTO_ENABLED: "${SENTIMENT_AUTO_ENABLED:-1}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.1-flash-lite}"
       DATA_REPAIR_PROBE_SECONDS: "${DATA_REPAIR_PROBE_SECONDS:-60}"
@@ -60,6 +61,18 @@ services:
       interval: 20s
       timeout: 5s
       retries: 5
+  sentiment-worker:
+    <<: *common
+    command: ["python", "-m", "assistant.sentiment_worker"]
+    environment:
+      HOME: /tmp
+      MARKET_API: http://market-api:8030
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: 0.25
   data-repair-worker:
     <<: *common
     command: ["python", "-m", "assistant.data_repair.worker"]
