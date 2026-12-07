@@ -17,7 +17,7 @@ jobs:
       - name: Install lightweight test requirements
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "numpy>=1.26,<3" "pandas>=2.2,<3" "pytest>=8,<10"
+          python -m pip install "numpy>=1.26,<3" "pandas>=2.2,<3" "pytest>=8,<10" "Django>=5.2,<5.3" "djangorestframework>=3.16,<4" "psycopg[binary]>=3.2,<4"
       - name: Run data and leakage tests
         run: python -m pytest -q
 
