@@ -1,4 +1,5 @@
 #property strict
+#property version "1.00"
 // Market-data collector only. No trade functions.
 input string Endpoint="http://127.0.0.1:8030/bars";
 input string CollectorToken="";
