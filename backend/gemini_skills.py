@@ -12,7 +12,7 @@ PROVIDERS={
     "gemini":("gemini_skill_reports","gemini_skill_attempt","sentiment_history",847124,"GEMINI_API_KEY"),
     "groq":("groq_skill_reports","groq_skill_attempt","groq_sentiment_history",847126,"GROQ_API_KEY"),
 }
-INTERVAL=1800
+INTERVAL=300
 
 @api_view(["GET","POST"])
 def skills(request,provider="gemini"):
@@ -45,7 +45,7 @@ def skills(request,provider="gemini"):
             retry=INTERVAL
             report=analyze(evidence,provider=provider)
             stamp=conn.execute(f"INSERT INTO {reports}(payload) VALUES(%s) RETURNING created_at",(Jsonb(report),)).fetchone()[0]
-            return Response(dict(report,created_at=stamp.isoformat(),retry_after=retry,**meta))
+            return Response(dict(report,created_at=stamp.isoformat(),retry_after=max(0,math.ceil(INTERVAL-(datetime.now(timezone.utc)-now).total_seconds())),**meta))
     except HTTPError as exc:
         code=exc.code
         exc.close()

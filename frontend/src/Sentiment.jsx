@@ -23,24 +23,44 @@ function TimeframeGauge({tf,assessment,now}){
  </article>;
 }
 function ProviderTimeframes({provider,now}){
- const [report,setReport]=useState(null),[error,setError]=useState(false);
- useEffect(()=>{
-  let active=true,busy=false;
-  const controller=new AbortController();
-  async function load(){
-   if(busy)return;busy=true;
-   try{const response=await fetch('/api/'+provider+'/skills',{signal:controller.signal});
-    if(!response.ok)throw Error('Unavailable');
-    const data=await response.json();
-    if(active){setReport(data);setError(false);}
-   }catch{if(active)setError(true);}finally{busy=false;}
+ const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
+ const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null);
+ const endpoint='/api/'+provider+'/skills',name=provider==='groq'?'Groq':'Gemini';
+ async function load(run=false){
+  if(pending.current)return;
+  pending.current=true;
+  const controller=controllerRef.current;
+  if(run){setBusy(true);setError('');}
+  try{
+   const response=await fetch(endpoint,{signal:controller.signal,...(run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
+   const data=await response.json();
+   if(!alive.current||controller.signal.aborted)return;
+   if(Number.isFinite(data.retry_after))setUntil(Date.now()+data.retry_after*1000);
+   if(!response.ok)throw Error(data.message||data.reason||'Analysis unavailable');
+   setReport(data);setReady(true);setRefreshError(false);
+   if(run)setError('');
+  }catch(e){if(alive.current&&!controller.signal.aborted){if(run)setError(e.message);else setRefreshError(true);}}
+  finally{
+   if(alive.current&&!controller.signal.aborted){
+    pending.current=false;
+    if(run){await load();if(alive.current&&!controller.signal.aborted)setBusy(false);}
+   }
   }
-  load();const timer=setInterval(load,10000);
-  return()=>{active=false;controller.abort();clearInterval(timer);};
+ }
+ useEffect(()=>{
+  alive.current=true;pending.current=false;
+  const controller=new AbortController();controllerRef.current=controller;
+  load();const timer=setInterval(()=>load(),10000);
+  return()=>{alive.current=false;controller.abort();clearInterval(timer);};
  },[provider]);
- return <section className="sentiment-timeframes"><div className="heading"><h2>Technical alignment by timeframe</h2><a href="/ai-intelligence">Generate AI Intelligence report</a></div>
+ const remaining=Math.max(0,Math.ceil((until-now)/1000));
+ const countdown=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
+ return <section className="sentiment-timeframes"><div className="heading"><h2>Technical alignment by timeframe</h2><button className="gemini" disabled={!ready||busy||remaining>0||report?.configured===false} onClick={()=>load(true)}>{busy?'Analyzing…':'Analyze Timeframes · '+name}</button></div>
  <small>Independent AI assessment of stored closed candles · descriptive scores, not probabilities or trade signals.</small>
- {error&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
+ <div className="sentiment-schedule"><div><small>Analysis mode</small><b>Manual only</b></div><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div>
+ {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
+ {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
+ {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
  <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
