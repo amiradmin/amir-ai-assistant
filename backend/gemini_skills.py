@@ -1,5 +1,5 @@
 from datetime import datetime,timezone
-import logging
+import logging,os,math
 from urllib.error import HTTPError
 from psycopg.types.json import Jsonb
 from rest_framework.decorators import api_view
@@ -8,41 +8,60 @@ from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
 from assistant.gemini.evidence import technical_evidence,fundamental_evidence
 
+PROVIDERS={
+    "gemini":("gemini_skill_reports","gemini_skill_attempt","sentiment_history",847124,"GEMINI_API_KEY"),
+    "groq":("groq_skill_reports","groq_skill_attempt","groq_sentiment_history",847126,"GROQ_API_KEY"),
+}
+INTERVAL=1800
+
 @api_view(["GET","POST"])
-def skills(request):
+def skills(request,provider="gemini"):
+    if provider not in PROVIDERS:return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
+    reports,attempts,news_table,lock_id,key=PROVIDERS[provider]
+    configured=bool(os.getenv(key))
+    model=os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b")
+    meta={"configured":configured,"configured_model":model,"provider":provider,"interval_seconds":INTERVAL}
+    retry=0
     try:
         with connection() as conn:
-            row=conn.execute("SELECT created_at,payload FROM gemini_skill_reports ORDER BY created_at DESC LIMIT 1").fetchone()
-            if request.method=="GET":
-                attempt=conn.execute("SELECT attempted_at FROM gemini_skill_attempt WHERE id=1").fetchone()
-                retry=max(0,1800-int((datetime.now(timezone.utc)-attempt[0]).total_seconds())) if attempt else 0
-                return Response(dict(row[1],created_at=row[0].isoformat(),retry_after=retry) if row else {"reason":"NO_REPORT","retry_after":retry})
-            if request.content_type!="application/json":return Response({"reason":"JSON_REQUIRED"},status=415)
-            if not conn.execute("SELECT pg_try_advisory_xact_lock(847124)").fetchone()[0]:return Response({"reason":"RUNNING"},status=409)
+            if request.method=="POST":
+                if request.content_type!="application/json":return Response({"reason":"JSON_REQUIRED"},status=415)
+                if not configured:return Response({"reason":"PROVIDER_NOT_CONFIGURED",**meta},status=503)
+                if not conn.execute("SELECT pg_try_advisory_lock(%s)",(lock_id,)).fetchone()[0]:return Response({"reason":"RUNNING",**meta},status=409)
             now=datetime.now(timezone.utc)
-            attempt=conn.execute("SELECT attempted_at FROM gemini_skill_attempt WHERE id=1").fetchone()
-            if attempt and (now-attempt[0]).total_seconds()<1800:
-                return Response({"reason":"COOLDOWN","retry_after":max(1,1800-int((now-attempt[0]).total_seconds()))},status=429)
-            news=conn.execute("SELECT created_at,payload FROM sentiment_history ORDER BY created_at DESC LIMIT 1").fetchone()
+            attempt=conn.execute(f"SELECT attempted_at FROM {attempts} WHERE id=1").fetchone()
+            retry=max(0,math.ceil(INTERVAL-(now-attempt[0]).total_seconds())) if attempt else 0
+            if request.method=="GET":
+                row=conn.execute(f"SELECT created_at,payload FROM {reports} ORDER BY created_at DESC LIMIT 1").fetchone()
+                return Response(dict(row[1],created_at=row[0].isoformat(),retry_after=retry,**meta) if row else {"reason":"NO_REPORT","retry_after":retry,**meta})
+            if retry:return Response({"reason":"COOLDOWN","retry_after":retry,**meta},status=429)
+            news=conn.execute(f"SELECT created_at,payload FROM {news_table} ORDER BY created_at DESC LIMIT 1").fetchone()
             fundamental={"status":"NO_NEWS"}
             if news:
                 fundamental=fundamental_evidence(news[1],news[0],now)
             evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:technical_evidence(fetch_bars(conn,"XAUUSD_l",tf,500),m,now) for tf,m in (("M15",15),("H1",60),("H4",240))}}
-            conn.execute("INSERT INTO gemini_skill_attempt VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
-        report=analyze(evidence)
-        with connection() as conn:
-            stamp=conn.execute("INSERT INTO gemini_skill_reports(payload) VALUES(%s) RETURNING created_at",(Jsonb(report),)).fetchone()[0]
-        return Response(dict(report,created_at=stamp.isoformat()))
-    except HTTPError as exc:return Response({"reason":"GEMINI_HTTP_"+str(exc.code)},status=503)
+            conn.execute(f"INSERT INTO {attempts} VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
+            conn.commit()
+            retry=INTERVAL
+            report=analyze(evidence,provider=provider)
+            stamp=conn.execute(f"INSERT INTO {reports}(payload) VALUES(%s) RETURNING created_at",(Jsonb(report),)).fetchone()[0]
+            return Response(dict(report,created_at=stamp.isoformat(),retry_after=retry,**meta))
+    except HTTPError as exc:
+        code=exc.code
+        exc.close()
+        message=f"{provider.capitalize()} is temporarily unavailable or overloaded." if code==503 else f"{provider.capitalize()} request failed (HTTP {code}). Check provider access and limits."
+        return Response({"reason":provider.upper()+"_HTTP_"+str(code),"message":message,"retry_after":retry,**meta},status=503)
     except Exception as exc:
-        logging.getLogger(__name__).warning("Skill report failed: %s",type(exc).__name__)
-        return Response({"reason":"SKILL_REPORT_UNAVAILABLE"},status=503)
+        logging.getLogger(__name__).warning("Skill report %s failed: %s",provider,type(exc).__name__)
+        return Response({"reason":"SKILL_REPORT_UNAVAILABLE","retry_after":retry,**meta},status=503)
 
 @api_view(["GET"])
-def skill_history(request):
+def skill_history(request,provider="gemini"):
+    if provider not in PROVIDERS:return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
+    reports=PROVIDERS[provider][0]
     try:
         with connection() as conn:
-            rows=conn.execute("SELECT created_at,payload FROM gemini_skill_reports ORDER BY created_at DESC LIMIT 20").fetchall()
+            rows=conn.execute(f"SELECT created_at,payload FROM {reports} ORDER BY created_at DESC LIMIT 20").fetchall()
         return Response({"reports":[dict(payload,created_at=stamp.isoformat()) for stamp,payload in rows]})
     except Exception:
         return Response({"reason":"HISTORY_UNAVAILABLE"},status=503)

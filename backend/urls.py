@@ -41,3 +41,5 @@ from .training_selection import prepare_training
 urlpatterns += [path("data-health/training-selection", prepare_training)]
 
 urlpatterns += [path("sentiment/groq", sentiment, {"provider":"groq"})]
+
+urlpatterns += [path("groq/skills",skills,{"provider":"groq"}),path("groq/skills/history",skill_history,{"provider":"groq"})]

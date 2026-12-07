@@ -23,3 +23,6 @@ if __name__=="__main__":
         conn.execute("CREATE TABLE IF NOT EXISTS groq_sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
 
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_provider_status(provider TEXT PRIMARY KEY,payload JSONB NOT NULL)")
+
+        conn.execute("CREATE TABLE IF NOT EXISTS groq_skill_reports(created_at TIMESTAMPTZ PRIMARY KEY DEFAULT now(),payload JSONB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS groq_skill_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
