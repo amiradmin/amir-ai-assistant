@@ -7,3 +7,14 @@ def test_scores():
     assert r["score"]==30 and r["counts"]=={"bullish":1,"bearish":1,"neutral":0}
     d["ratings"][1]["id"]=1
     with pytest.raises(ValueError):validate(d,items,"test")
+
+
+def test_provider_timeout_parameter(monkeypatch):
+    import assistant.sentiment as module
+    from urllib.error import HTTPError
+    monkeypatch.setenv("GROQ_API_KEY","test")
+    def fail(request, timeout):
+        assert timeout==10
+        raise HTTPError(request.full_url,503,"unavailable",{},None)
+    monkeypatch.setattr(module,"urlopen",fail)
+    with pytest.raises(HTTPError): module.analyze_groq([{"id":1,"title":"test"}],timeout=10)
