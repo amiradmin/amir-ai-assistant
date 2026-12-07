@@ -1,7 +1,7 @@
 from assistant.timescale_store import connection,init_schema
 from .recovery_store import SCHEMA as RECOVERY_SCHEMA
 from .recovery_clock import CLOCK_SCHEMA
-from .ingestion import SCHEMA as INGESTION_SCHEMA
+from .ingestion_schema import SCHEMA as INGESTION_SCHEMA
 if __name__=="__main__":
     with connection() as conn:
         init_schema(conn)
