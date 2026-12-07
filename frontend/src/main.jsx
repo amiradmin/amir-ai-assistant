@@ -14,7 +14,7 @@ function Chart({bars}) {
  return <svg viewBox="0 0 900 330" width="100%" role="img" aria-label="Closed candle chart">{Array.from({length:6},(_,i)=>{let v=lo+(hi-lo)*i/5;return <g key={i}><line x1="0" x2="825" y1={y(v)} y2={y(v)} stroke="#26303e"/><text x="830" y={y(v)+4} fill="#8996a9" fontSize="11">{fmt(v)}</text></g>})}{bars.map((b,i)=>{let x=i*dx+dx/2,c=b.close>=b.open?'#20c997':'#f05268';return <g key={b.time}><line x1={x} x2={x} y1={y(b.high)} y2={y(b.low)} stroke={c}/><rect x={x-dx*.32} y={Math.min(y(b.open),y(b.close))} width={Math.max(1,dx*.64)} height={Math.max(1,Math.abs(y(b.open)-y(b.close)))} fill={c}/></g>})}<text x="8" y="320" fill="#8996a9" fontSize="11">{new Date(bars[0].time*1000).toISOString().slice(0,16)} UTC</text></svg>
 }
 const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Data Health':'/data-health','Forex Predictor':'/forex-predictor'});
-const pageFromPath = () => Object.keys(routes).find(name => routes[name] === window.location.pathname.replace(/\\/$/, '')) || 'Dashboard';
+const pageFromPath = () => Object.keys(routes).find(name => routes[name] === window.location.pathname.replace(/[/]+$/, '')) || 'Dashboard';
 function usePageRoute() {
  const [page, updatePage] = useState(pageFromPath);
  useEffect(() => {
