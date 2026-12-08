@@ -1,13 +1,13 @@
 #property strict
-#property version "1.01"
+#property version "1.02"
 // Market-data collector only. No trade functions.
 input string Endpoint="http://127.0.0.1:8030/bars";
 input string CollectorToken="";
 input int ServerUtcOffsetMinutes=120; // Set broker historical offset correctly; DST requires separate handling.
 input int HistoryBars=600;
-ENUM_TIMEFRAMES frames[]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_H1};
-string names[]={"M1","M5","M15","H1"};
-datetime sent[4];
+ENUM_TIMEFRAMES frames[]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_H1,PERIOD_H4};
+string names[]={"M1","M5","M15","H1","H4"};
+datetime sent[5];
 int OnInit(){
    if(CollectorToken=="" || (ServerUtcOffsetMinutes!=120 && ServerUtcOffsetMinutes!=180)) return INIT_PARAMETERS_INCORRECT;
    EventSetTimer(15);
@@ -15,7 +15,7 @@ int OnInit(){
 }
 void OnDeinit(const int reason){EventKillTimer();}
 void OnTimer(){
-   for(int f=0;f<4;f++){
+   for(int f=0;f<5;f++){
       MqlRates rates[];
       ArraySetAsSeries(rates,true);
       int count=CopyRates(_Symbol,frames[f],1,MathMin(1000,MathMax(1,HistoryBars)),rates);
