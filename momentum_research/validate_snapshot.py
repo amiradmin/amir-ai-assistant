@@ -27,7 +27,8 @@ def main():
     prices = df[["open", "high", "low", "close"]]
     if not np.isfinite(prices.to_numpy()).all() or (prices <= 0).any().any() or (df.high < prices.max(axis=1)).any() or (df.low > prices.min(axis=1)).any():
         raise ValueError("Invalid OHLC")
-    segment = df.time.diff().ne(pd.Timedelta(minutes=1)).cumsum()
+    ns = df.time.to_numpy(dtype="datetime64[ns]").astype("int64")
+    segment = np.r_[True, np.diff(ns) != 60_000_000_000].cumsum()
     group = df.groupby(segment, sort=False)
     position = group.cumcount() + 1
     remaining = group.time.transform("size") - position
