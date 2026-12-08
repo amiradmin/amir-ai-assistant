@@ -1,0 +1,30 @@
+{
+  "version": "v1",
+  "file": "data/xauusd_m1_v1.csv",
+  "sha256": "f5fabc75ef0ec6ca521567851ea00f6edc63f8b0970510527c98f9f77e88a9e9",
+  "symbol": "XAUUSD_l",
+  "timeframe": "M1",
+  "rows": 1001772,
+  "first_open": "2024-02-07T01:58:00Z",
+  "last_open": "2026-12-08T06:59:00Z",
+  "sources": {
+    "historical_csv": 999399,
+    "ea_corrected_utc": 120,
+    "ea_utc": 2253
+  },
+  "audit": {
+    "duplicate_groups": 0,
+    "invalid_ohlc": 0,
+    "off_grid": 0,
+    "segments": 863,
+    "estimated_eligible": 961106,
+    "verified_closures": 0
+  },
+  "limitations": [
+    "Historical UTC offset not fully verified",
+    "Repair gap inventory differs from direct scan",
+    "Holdout boundaries pending; no model fitting"
+  ],
+  "warmup_bars": 50,
+  "horizon_bars": 5
+}
