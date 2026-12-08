@@ -17,8 +17,10 @@
     "invalid_ohlc": 0,
     "off_grid": 0,
     "segments": 863,
-    "estimated_eligible": 961106,
-    "verified_closures": 0
+    "estimated_eligible": 961102,
+    "verified_closures": 0,
+    "initial_estimated_eligible": 961106,
+    "eligibility_reconciliation": "Fixed-cutoff SQL and snapshot NumPy/Pandas agree; initial audit was not cutoff-bound."
   },
   "limitations": [
     "Historical UTC offset not fully verified",
