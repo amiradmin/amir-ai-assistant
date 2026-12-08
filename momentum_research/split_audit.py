@@ -28,7 +28,7 @@ def main():
     if int(eligible.sum()) != m["audit"]["estimated_eligible"]:
         raise ValueError("Eligibility mismatch")
     # Last target candle must also precede the next partition.
-    target_end = t + pd.Timedelta(minutes=5)
+    target_end = pd.to_datetime(ns + 300_000_000_000, utc=True, unit="ns")
     train = eligible & (t < TRAIN_END) & (target_end < TRAIN_END)
     validation = eligible & (t >= TRAIN_END) & (t < HOLDOUT_START) & (target_end < HOLDOUT_START)
     holdout = eligible & (t >= HOLDOUT_START)
