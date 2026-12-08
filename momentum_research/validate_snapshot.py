@@ -33,7 +33,7 @@ def main():
     position = group.cumcount() + 1
     remaining = group.time.transform("size") - position
     eligible = (position >= manifest["warmup_bars"]) & (remaining >= manifest["horizon_bars"])
-    print(json.dumps({"sha256": digest, "rows": len(df), "segments": int(segment.nunique()), "eligible": int(eligible.sum()), "excluded": int((~eligible).sum()), "status": "HOLDOUT_BOUNDARIES_PENDING", "model_fitted": False}, indent=2))
+    print(json.dumps({"sha256": digest, "rows": len(df), "segments": int(np.unique(segment).size), "eligible": int(eligible.sum()), "excluded": int((~eligible).sum()), "status": "HOLDOUT_BOUNDARIES_PENDING", "model_fitted": False}, indent=2))
     if int(eligible.sum()) != manifest["audit"]["estimated_eligible"]:
         raise ValueError("Eligibility differs from audit")
 
