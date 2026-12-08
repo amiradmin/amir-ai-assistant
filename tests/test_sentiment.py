@@ -18,3 +18,10 @@ def test_provider_timeout_parameter(monkeypatch):
         raise HTTPError(request.full_url,503,"unavailable",{},None)
     monkeypatch.setattr(module,"urlopen",fail)
     with pytest.raises(HTTPError): module.analyze_groq([{"id":1,"title":"test"}],timeout=10)
+
+
+def test_openrouter_free_only(monkeypatch):
+    import pytest
+    from assistant.openrouter_client import complete
+    monkeypatch.setenv("OPENROUTER_MODEL","paid/model")
+    with pytest.raises(ValueError):complete("test")

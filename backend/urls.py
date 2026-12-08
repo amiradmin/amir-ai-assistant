@@ -43,3 +43,5 @@ urlpatterns += [path("data-health/training-selection", prepare_training)]
 urlpatterns += [path("sentiment/groq", sentiment, {"provider":"groq"})]
 
 urlpatterns += [path("groq/skills",skills,{"provider":"groq"}),path("groq/skills/history",skill_history,{"provider":"groq"})]
+
+urlpatterns += [path("sentiment/openrouter", sentiment, {"provider":"openrouter"}),path("openrouter/skills",skills,{"provider":"openrouter"}),path("openrouter/skills/history",skill_history,{"provider":"openrouter"})]

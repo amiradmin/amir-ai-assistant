@@ -36,3 +36,13 @@ def test_timeframe_validation():
     assert result["H1"]["score"] is None
     values["H4"]["score"]=101
     with pytest.raises(ValueError):validate_timeframes(values,{})
+
+
+def test_openrouter_report(monkeypatch):
+    from assistant.gemini import engine
+    from assistant import openrouter_client
+    data={key:"Research only" for key in engine.SKILLS}
+    data["timeframes"]={tf:{"score":None,"reason":"No data"} for tf in engine.TIMEFRAMES}
+    monkeypatch.setattr(openrouter_client,"complete",lambda *a,**k:(data,"example/free-model"))
+    report=engine.analyze({"symbol":"XAUUSD_l"},provider="openrouter")
+    assert report["provider"]=="openrouter" and report["model"]=="example/free-model"

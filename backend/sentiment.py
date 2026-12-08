@@ -4,7 +4,7 @@ from urllib.error import HTTPError
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
-from assistant.sentiment import headlines,analyze,analyze_groq
+from assistant.sentiment import headlines,analyze,analyze_groq,analyze_openrouter
 
 INTERVAL=timedelta(minutes=5)
 log=logging.getLogger(__name__)
@@ -26,8 +26,8 @@ def schedule(attempt, now, provider='gemini'):
     return {"next_analysis_at":due.isoformat(),"interval_seconds":300,
             "server_time":now.isoformat(),
             "auto_enabled":provider=="gemini" and os.getenv("SENTIMENT_AUTO_ENABLED","0")=="1",
-            "configured":bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "GROQ_API_KEY")),
-            "configured_model":os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b")}
+            "configured":bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "GROQ_API_KEY" if provider=="groq" else "OPENROUTER_API_KEY")),
+            "configured_model":os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")}
 
 def failure_message(stage, code, provider):
     name="Google News" if stage=="news" else provider.capitalize()
@@ -43,11 +43,11 @@ def failure_message(stage, code, provider):
 
 @api_view(["GET","POST"])
 def sentiment(request, provider="gemini"):
-    if provider not in ("gemini","groq"):
+    if provider not in ("gemini","groq","openrouter"):
         return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
-    history="sentiment_history" if provider=="gemini" else "groq_sentiment_history"
-    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt"
-    lock_id=847123 if provider=="gemini" else 847125
+    history="sentiment_history" if provider=="gemini" else "groq_sentiment_history" if provider=="groq" else "openrouter_sentiment_history"
+    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt" if provider=="groq" else "openrouter_sentiment_attempt"
+    lock_id=847123 if provider=="gemini" else 847125 if provider=="groq" else 847127
     if request.method=="POST" and request.content_type!="application/json":
         return Response({"reason":"JSON_REQUIRED"},status=415)
     timing={}
@@ -91,7 +91,7 @@ def sentiment(request, provider="gemini"):
                 news_ok=True
                 stage="ai"
                 save_state("RUNNING",stage,news_ok=True,headline_count=len(items))
-                data=retry_unavailable(lambda retry:(analyze if provider=="gemini" else analyze_groq)(items,timeout=10 if retry else 25))
+                data=retry_unavailable(lambda retry:({"gemini":analyze,"groq":analyze_groq,"openrouter":analyze_openrouter}[provider])(items,timeout=10 if retry else 25))
             except HTTPError as exc:
                 code=exc.code
                 exc.close()

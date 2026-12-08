@@ -10,6 +10,7 @@ from assistant.gemini.evidence import technical_evidence,fundamental_evidence
 
 PROVIDERS={
     "gemini":("gemini_skill_reports","gemini_skill_attempt","sentiment_history",847124,"GEMINI_API_KEY"),
+    "openrouter":("openrouter_skill_reports","openrouter_skill_attempt","openrouter_sentiment_history",847128,"OPENROUTER_API_KEY"),
     "groq":("groq_skill_reports","groq_skill_attempt","groq_sentiment_history",847126,"GROQ_API_KEY"),
 }
 INTERVAL=300
@@ -19,7 +20,7 @@ def skills(request,provider="gemini"):
     if provider not in PROVIDERS:return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
     reports,attempts,news_table,lock_id,key=PROVIDERS[provider]
     configured=bool(os.getenv(key))
-    model=os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b")
+    model=os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")
     meta={"configured":configured,"configured_model":model,"provider":provider,"interval_seconds":INTERVAL}
     retry=0
     try:
