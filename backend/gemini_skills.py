@@ -6,6 +6,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
+from assistant.openrouter_client import ResponseError
 from assistant.gemini.evidence import technical_evidence,fundamental_evidence
 
 PROVIDERS={
@@ -52,6 +53,16 @@ def skills(request,provider="gemini"):
         exc.close()
         message=f"{provider.capitalize()} is temporarily unavailable or overloaded." if code==503 else f"{provider.capitalize()} request failed (HTTP {code}). Check provider access and limits."
         return Response({"reason":provider.upper()+"_HTTP_"+str(code),"message":message,"retry_after":retry,**meta},status=503)
+    except ResponseError as exc:
+        logging.getLogger(__name__).warning("Skill report %s validation failed: %s",provider,exc.code)
+        return Response({"reason":exc.code,"message":"OpenRouter returned an unusable response ("+exc.code+"). Try another free model or retry after cooldown.","retry_after":retry,**meta},status=503)
+    except TimeoutError:
+        return Response({"reason":"REQUEST_TIMEOUT","message":"Analysis timed out. Previous report preserved.","retry_after":retry,**meta},status=504)
+    except ValueError as exc:
+        safe={"Invalid report","Invalid timeframe assessments","Invalid timeframe assessment","Invalid timeframe score","Invalid timeframe explanation","Invalid configuration"}
+        reason=str(exc) if str(exc) in safe else "Invalid evidence or response"
+        logging.getLogger(__name__).warning("Skill report %s validation failed: %s",provider,reason)
+        return Response({"reason":"INVALID_REPORT","message":reason+". Previous report preserved.","retry_after":retry,**meta},status=503)
     except Exception as exc:
         logging.getLogger(__name__).warning("Skill report %s failed: %s",provider,type(exc).__name__)
         return Response({"reason":"SKILL_REPORT_UNAVAILABLE","retry_after":retry,**meta},status=503)

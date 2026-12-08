@@ -4,6 +4,7 @@ from urllib.error import HTTPError
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
+from assistant.openrouter_client import ResponseError
 from assistant.sentiment import headlines,analyze,analyze_groq,analyze_openrouter
 
 INTERVAL=timedelta(minutes=5)
@@ -91,13 +92,21 @@ def sentiment(request, provider="gemini"):
                 news_ok=True
                 stage="ai"
                 save_state("RUNNING",stage,news_ok=True,headline_count=len(items))
-                data=retry_unavailable(lambda retry:({"gemini":analyze,"groq":analyze_groq,"openrouter":analyze_openrouter}[provider])(items,timeout=10 if retry else 25))
+                data=retry_unavailable(lambda retry:({"gemini":analyze,"groq":analyze_groq,"openrouter":analyze_openrouter}[provider])(items,timeout=10 if retry else (60 if provider=="openrouter" else 25)))
             except HTTPError as exc:
                 code=exc.code
                 exc.close()
                 health=save_state("FAILED",stage,news_ok=news_ok,http_status=code,message=failure_message(stage,code,provider))
                 log.warning("Sentiment %s %s upstream HTTP %s",provider,stage,code)
                 return Response({"reason":"UPSTREAM_HTTP_"+str(code),"attempt_status":health,**schedule(now,datetime.now(timezone.utc),provider)},status=503)
+            except ResponseError as exc:
+                message="OpenRouter returned an unusable response ("+exc.code+"). Try again after the cooldown or choose another free model."
+                health=save_state("FAILED",stage,news_ok=news_ok,message=message)
+                log.warning("Sentiment %s %s validation failed: %s",provider,stage,exc.code)
+                return Response({"reason":exc.code,"attempt_status":health,**schedule(now,datetime.now(timezone.utc),provider)},status=503)
+            except TimeoutError:
+                health=save_state("FAILED",stage,news_ok=news_ok,message="Request timed out. Previous analysis preserved.")
+                return Response({"reason":"REQUEST_TIMEOUT","attempt_status":health,**schedule(now,datetime.now(timezone.utc),provider)},status=504)
             except Exception as exc:
                 health=save_state("FAILED",stage,news_ok=news_ok,message=failure_message(stage,None,provider))
                 log.warning("Sentiment %s %s failed: %s",provider,stage,type(exc).__name__)

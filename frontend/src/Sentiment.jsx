@@ -1,5 +1,6 @@
 import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
+import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
 const FRAME_MINUTES={M15:15,H1:60,H4:240};
 function TimeframeGauge({tf,assessment,now}){
@@ -33,7 +34,7 @@ function ProviderTimeframes({provider,now}){
   const controller=controllerRef.current;
   if(run){setBusy(true);setError('');}
   try{
-   const response=await fetch(endpoint,{signal:controller.signal,...(run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
+   const response=await researchFetch(endpoint,{signal:controller.signal,...(run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
    const data=await response.json();
    if(!alive.current||controller.signal.aborted)return;
    if(Number.isFinite(data.retry_after))setUntil(Date.now()+data.retry_after*1000);
@@ -76,18 +77,18 @@ function SentimentPanel({provider}){
  async function load(run=false){
   if(pending.current)return;pending.current=true;if(run){setBusy(true);setError('');}
   try{
-   const r=await fetch(provider==='gemini'?'/api/sentiment':'/api/sentiment/'+provider,run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{});
+   const r=await researchFetch(provider==='gemini'?'/api/sentiment':'/api/sentiment/'+provider,run?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{});
    const d=await r.json();
    if(d.next_analysis_at){setTiming(d);setOffset(new Date(d.server_time).getTime()-Date.now());}
    if(!r.ok||d.reason){if(run||d.reason!=='NO_ANALYSIS')setError(d.attempt_status?.message||d.reason||'Unavailable');else setError('');return;}
    setData(d);setError('');if(run)window.dispatchEvent(new Event('amir-analysis-saved'));
-  }catch{setError('API unavailable');}finally{pending.current=false;setBusy(false);}
+  }catch(e){setError(e.message||'API unavailable');}finally{pending.current=false;setBusy(false);}
  }
  useEffect(()=>{load();const poll=setInterval(()=>load(),10000);const clock=setInterval(()=>setNow(Date.now()),1000);return()=>{clearInterval(poll);clearInterval(clock);};},[]);
  const remaining=timing?Math.max(0,Math.ceil((new Date(timing.next_analysis_at).getTime()-now-offset)/1000)):null;
  const countdown=remaining==null?'—':Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
- const health=timing?.attempt_status, running=busy||health?.state==='RUNNING';
- const status=!timing?'Connecting':!timing.configured?'Not configured':running?'Analyzing':health?.state==='SUCCESS'?'Last request successful':health?.state==='FAILED'?(health.http_status===503&&health.stage==='ai'?'Provider unavailable':'Last request failed'):health?.state==='INTERRUPTED'?'Interrupted':'Not tested';
+ const health=timing?.attempt_status, running=busy||(health?.state==='RUNNING'&&now+offset-Date.parse(health.attempted_at)<150000);
+ const status=!timing?'Connecting':!timing.configured?'Not configured':running?'Analyzing':health?.state==='SUCCESS'?'Last request successful':health?.state==='FAILED'?(health.http_status===503&&health.stage==='ai'?'Provider unavailable':'Last request failed'):(health?.state==='INTERRUPTED'||health?.state==='RUNNING')?'Interrupted':'Not tested';
  const score=data?.score,angle=Math.PI+(score+100)*Math.PI/200,total=data?.headlines?.length||0;
  return <section className="panel sentiment"><div className="heading"><div><h2>◉ AI Market Sentiment <small>{name} · Macro Intelligence</small></h2><small>Gold / US Dollar · {name} headline analysis</small></div><button className="gemini" disabled={!timing||running||remaining>0||timing?.configured===false} onClick={()=>load(true)}>{running?'Analyzing…':'↻ Analyze with '+name}</button></div><div className="sentiment-schedule"><div><small>Automatic analysis</small><b>{timing?.auto_enabled?'Every 5 minutes':timing?'Disabled':'Connecting…'}</b></div><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div></div><div className="tabs"><button className="active">XAU/USD</button></div><div className="sentiment-schedule"><div><small>Provider status</small><b>{status}</b></div><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div>
  {running&&<div className="sentiment-progress" role="status"><b>{name} analysis in progress</b><progress aria-label="Analysis progress"/><small>Fetching headlines, analyzing and validating response. Temporary provider 503 errors may be retried.</small></div>}

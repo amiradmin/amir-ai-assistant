@@ -34,7 +34,7 @@ services:
       - ./data:/app/data
       - ./artifacts:/app/artifacts
       - ./data/raw:/repair-reference:ro
-    command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2 --timeout 60"]
+    command: ["sh","-c","python -m backend.init_db && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8030 --workers 2 --threads 2 --timeout 150"]
     environment:
       HOME: /tmp
       AMIR_COLLECTOR_TOKEN: "${AMIR_COLLECTOR_TOKEN:?Set AMIR_COLLECTOR_TOKEN in .env}"
