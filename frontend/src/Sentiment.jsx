@@ -9,10 +9,10 @@ function TimeframeGauge({tf,assessment,now}){
  const valid=Number.isInteger(score)&&score>=-100&&score<=100;
  const stamp=Date.parse(assessment?.as_of);
  const stale=valid&&(assessment.stale||!Number.isFinite(stamp)||now-stamp>FRAME_MINUTES[tf]*120000||now<stamp);
- const label=!valid?'Unavailable':score>20?'Bullish alignment':score< -20?'Bearish alignment':'Mixed / neutral';
+ const label=!valid?'No assessment':score>20?'Bullish alignment':score< -20?'Bearish alignment':'Mixed / neutral';
  const angle=Math.PI+(valid?score+100:100)*Math.PI/200;
  return <article className="sentiment-frame">
-  <div className="heading"><b>{tf}</b><small className={stale||assessment?.provisional?'sentiment-frame-warn':''}>{!valid?'Unavailable':stale?'Stale':assessment.provisional?'Provisional':'Recent'}{valid&&stale&&assessment.provisional?' · Provisional':''}</small></div>
+  <div className="heading"><b>{tf}</b><small className={stale||assessment?.provisional?'sentiment-frame-warn':''}>{!valid?'No score':stale?'Stale':assessment.provisional?'Provisional':'Recent'}{valid&&stale&&assessment.provisional?' · Provisional':''}</small></div>
   <svg viewBox="0 0 220 145" role="img" aria-label={tf+' '+label+(valid?' '+score:'')}>
    <defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs>
    <path d="M25 105 A85 85 0 0 1 195 105" fill="none" stroke={valid?`url(#${gradient})`:'#39404a'} strokeWidth="13" strokeLinecap="round" opacity={stale ? 0.55 : 1}/>

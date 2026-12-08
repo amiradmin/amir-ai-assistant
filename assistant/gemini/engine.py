@@ -58,7 +58,15 @@ def validate_timeframes(values,evidence):
         strict=evidence.get("technical",{}).get(tf,{})
         frame=strict if strict.get("status")=="AVAILABLE" else strict.get("provisional",{})
         eligible=frame.get("status") in ("AVAILABLE","PROVISIONAL_GAPS_UNVERIFIED") and frame.get("as_of") and all(type(frame.get(k)) in (int,float) and math.isfinite(frame[k]) for k in ("close","ema10","ema20","ema50","rsi14","adx14","macd_histogram"))
-        result[tf]={"score":score if eligible else None,"reason":reason if eligible else "Insufficient eligible technical evidence.","as_of":frame.get("as_of"),"stale":bool(frame.get("stale",True)),"provisional":bool(eligible and frame is not strict)}
+        if eligible:
+            explanation=reason
+        elif strict.get("status","NO_DATA")=="NO_DATA":
+            explanation="No stored closed candles for this timeframe."
+        elif strict.get("status")=="INSUFFICIENT_OR_UNCLOSED":
+            explanation="The latest candle is unclosed, or fewer than 50 consecutive closed candles are available."
+        else:
+            explanation="Insufficient eligible technical evidence."
+        result[tf]={"score":score if eligible else None,"reason":explanation,"as_of":frame.get("as_of") or strict.get("as_of"),"stale":bool(frame.get("stale",True)),"provisional":bool(eligible and frame is not strict),"evidence_status":strict.get("status","NO_DATA")}
     return result
 
 def analyze(evidence, provider="gemini"):

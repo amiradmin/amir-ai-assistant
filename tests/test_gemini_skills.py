@@ -34,6 +34,7 @@ def test_timeframe_validation():
     result=validate_timeframes(values,{"technical":{"M15":frame}})
     assert result["M15"]["score"]==25
     assert result["H1"]["score"] is None
+    assert result["H1"]["reason"]=="No stored closed candles for this timeframe."
     values["H4"]["score"]=101
     with pytest.raises(ValueError):validate_timeframes(values,{})
 

@@ -35,3 +35,29 @@ def test_openrouter_decode_response():
     assert decode_response(envelope('```json\n{"score":0}\n```'))[0]=={"score":0}
     for response,code in [(envelope("{}", "length"),"OUTPUT_TOKEN_LIMIT"),(envelope("not json"),"INVALID_JSON"),(envelope("[]"),"INVALID_JSON_OBJECT"),(envelope(None),"EMPTY_RESPONSE"),({},"MISSING_CHOICES")]:
         with pytest.raises(ResponseError,match=code):decode_response(response)
+
+
+def test_openrouter_retries_incomplete_ratings_once(monkeypatch):
+    from assistant import openrouter_client
+    from assistant.sentiment import analyze_openrouter
+    calls=[]
+    def fake(prompt,**kwargs):
+        calls.append(prompt)
+        return ({"ratings":[] if len(calls)==1 else [{"id":1,"score":15}],"summary":"Mixed","drivers":[],"risks":[],"central_bank":"unknown"},"example:free")
+    monkeypatch.setattr(openrouter_client,"complete",fake)
+    result=analyze_openrouter([{"id":1,"title":"Gold market"}])
+    assert result["score"]==15 and len(calls)==2
+
+
+def test_openrouter_does_not_store_invalid_ratings(monkeypatch):
+    from assistant import openrouter_client
+    from assistant.openrouter_client import ResponseError
+    from assistant.sentiment import analyze_openrouter
+    calls=[]
+    def fake(prompt,**kwargs):
+        calls.append(prompt)
+        return ({"ratings":[],"summary":"Mixed","drivers":[],"risks":[],"central_bank":"unknown"},"example:free")
+    monkeypatch.setattr(openrouter_client,"complete",fake)
+    with pytest.raises(ResponseError,match="INVALID_HEADLINE_SCHEMA"):
+        analyze_openrouter([{"id":1,"title":"Gold market"}])
+    assert len(calls)==2
