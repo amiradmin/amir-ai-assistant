@@ -20,3 +20,15 @@
 .sentiment-details-content{padding:12px}
 .sentiment-details-content[hidden]{display:none}
 @media(prefers-reduced-motion:reduce){.sentiment-details-action svg{transition:none}}
+
+.signals-jump{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.signals-jump a{padding:8px 12px;border:1px solid #35445c;border-radius:6px;color:#c5dcff;text-decoration:none}
+.signals-jump a:hover,.signals-jump a:focus-visible{background:#1d3252}
+.signals-status .heading{align-items:center}
+.signals-status .tabs{flex-wrap:wrap}
+.signals-wait{padding:5px 10px;border-radius:6px;background:#392c18;color:#ffdc91;font-weight:700}
+.signals-disclosure{margin:12px 0;color:#c5d0df}
+.signals-disclosure summary{width:fit-content;padding:6px 0;cursor:pointer}
+.signals-disclosure summary span{color:#a7b6cb}
+.signals-disclosure .cards,.signals-disclosure .sentiment-schedule{margin-top:8px}
+[id^="signals-"],#trading-signals{scroll-margin-top:16px}

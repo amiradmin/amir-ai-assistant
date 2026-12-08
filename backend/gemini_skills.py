@@ -6,11 +6,13 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
+from assistant import cloudflare_client
 from assistant.openrouter_client import ResponseError
 from assistant.gemini.evidence import technical_evidence,fundamental_evidence
 
 PROVIDERS={
     "gemini":("gemini_skill_reports","gemini_skill_attempt","sentiment_history",847124,"GEMINI_API_KEY"),
+    "cloudflare":("cloudflare_skill_reports","cloudflare_skill_attempt","cloudflare_sentiment_history",847130,"CLOUDFLARE_API_TOKEN"),
     "openrouter":("openrouter_skill_reports","openrouter_skill_attempt","openrouter_sentiment_history",847128,"OPENROUTER_API_KEY"),
     "groq":("groq_skill_reports","groq_skill_attempt","groq_sentiment_history",847126,"GROQ_API_KEY"),
 }
@@ -20,8 +22,8 @@ INTERVAL=300
 def skills(request,provider="gemini"):
     if provider not in PROVIDERS:return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
     reports,attempts,news_table,lock_id,key=PROVIDERS[provider]
-    configured=bool(os.getenv(key))
-    model=os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")
+    configured=cloudflare_client.configured() if provider=="cloudflare" else bool(os.getenv(key))
+    model=cloudflare_client.MODEL if provider=="cloudflare" else os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")
     meta={"configured":configured,"configured_model":model,"provider":provider,"interval_seconds":INTERVAL}
     retry=0
     try:
@@ -55,7 +57,7 @@ def skills(request,provider="gemini"):
         return Response({"reason":provider.upper()+"_HTTP_"+str(code),"message":message,"retry_after":retry,**meta},status=503)
     except ResponseError as exc:
         logging.getLogger(__name__).warning("Skill report %s validation failed: %s",provider,exc.code)
-        return Response({"reason":exc.code,"message":"OpenRouter returned an unusable response ("+exc.code+"). Try another free model or retry after cooldown.","retry_after":retry,**meta},status=503)
+        return Response({"reason":exc.code,"message":("Cloudflare" if provider=="cloudflare" else "OpenRouter")+" returned an unusable response ("+exc.code+"). Try another free model or retry after cooldown.","retry_after":retry,**meta},status=503)
     except TimeoutError:
         return Response({"reason":"REQUEST_TIMEOUT","message":"Analysis timed out. Previous report preserved.","retry_after":retry,**meta},status=504)
     except ValueError as exc:

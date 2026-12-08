@@ -1,5 +1,5 @@
-export const PROVIDERS=['gemini','groq','openrouter'];
-export const LABELS={gemini:'Gemini',groq:'Groq',openrouter:'OpenRouter'};
+export const PROVIDERS=['gemini','groq','openrouter','cloudflare'];
+export const LABELS={gemini:'Gemini',groq:'Groq',openrouter:'OpenRouter',cloudflare:'Cloudflare'};
 export const FRAMES={M15:15,H1:60,H4:240};
 const validScore=v=>Number.isInteger(v)&&v>=-100&&v<=100;
 const fresh=(stamp,now,max)=>Number.isFinite(Date.parse(stamp))&&now>=Date.parse(stamp)&&now-Date.parse(stamp)<=max;
@@ -13,6 +13,7 @@ export function consensus(saved,frame,now){
   const score=validScore(a?.score)?a.score:null;
   let status='Included';
   if(record?.error)status='Refresh failed';
+  else if(d?.configured===false&&score===null)status='Not configured';
   else if(score===null)status='Unavailable';
   else if(a.stale||!fresh(stamp,now,frame==='Fundamental'?7200000:FRAMES[frame]*120000))status='Stale';
   else if(frame!=='Fundamental'&&a.provisional)status='Provisional';
@@ -29,5 +30,5 @@ export function consensus(saved,frame,now){
  const count=included.length;
  const score=count>=2?Math.round(included.reduce((sum,r)=>sum+r.score,0)/count):null;
  const directions=new Set(included.map(r=>direction(r.score)));
- return {rows,count,score,agreement:count<2?'Insufficient comparable reports':directions.size===1?(count===3?'3/3 agree':'2/2 agree · partial'):'Mixed opinions'};
+ return {rows,count,score,agreement:count<2?'Insufficient comparable reports':directions.size===1?(count+'/'+count+' agree'+(count<rows.length?' · partial':'')):'Mixed opinions'};
 }

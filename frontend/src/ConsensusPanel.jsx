@@ -1,7 +1,7 @@
 import React,{useEffect,useState,useRef,useId} from 'react';
 import {PROVIDERS,LABELS,FRAMES,consensus,direction} from './consensus.js';
 const signed=v=>v===null?'—':v>0?'+'+v:String(v);
-export default function ConsensusPanel(){
+export default function ConsensusPanel({signalsPage}){
  const [saved,setSaved]=useState({}),[now,setNow]=useState(Date.now());
  const gradient=useId(),refresh=useRef(()=>{});
  useEffect(()=>{
@@ -26,11 +26,15 @@ export default function ConsensusPanel(){
   window.addEventListener('amir-analysis-saved',load);
   return()=>{alive=false;controller.abort();clearInterval(poll);clearInterval(clock);window.removeEventListener('amir-analysis-saved',load);};
  },[]);
- return <section className="panel sentiment consensus"><div className="heading"><div><h2>AI Consensus Engine</h2><small>Gold / US Dollar · Gemini + Groq + OpenRouter</small></div><button className="gemini" onClick={()=>refresh.current()}>Refresh saved data</button></div>
- <p className="consensus-note">Equal-weight mean of eligible scores. At least two providers required. Technical scores must use the same closed candle; provisional, stale and unavailable data are excluded. Headline reports must be under two hours old with headlines no older than 24 hours. Different headline sets may be compared. Agreement is not prediction accuracy. No additional AI calls.</p>
+ return <section className="panel sentiment consensus" id={signalsPage?'signals-consensus':undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>AI Consensus Engine</h2><small>Gold / US Dollar · {PROVIDERS.map(provider=>LABELS[provider]).join(' + ')}</small></div><button className="gemini" onClick={()=>refresh.current()}>Refresh saved data</button></div>
+ <p className="consensus-note">At least two eligible providers are required. Technical reports must use the same closed candle.</p>
+ <details className="signals-disclosure">
+  <summary>How consensus is calculated</summary>
+  <p className="consensus-note">Eligible scores are averaged equally. Provisional, stale and unavailable data are excluded. Headline reports must be under two hours old, with headlines no older than 24 hours. Providers may use different headline sets. This uses saved reports and makes no additional AI requests.</p>
+ </details>
  <div className="consensus-grid">{['Fundamental',...Object.keys(FRAMES)].map(frame=>{
   const c=consensus(saved,frame,now),angle=Math.PI+((c.score??0)+100)*Math.PI/200;
-  return <article className="sentiment-frame consensus-card" key={frame}><div className="heading"><b>{frame}</b><small>{c.count}/3 included</small></div>
+  return <article className="sentiment-frame consensus-card" key={frame}><div className="heading"><b>{frame}</b><small>{c.count}/{c.rows.length} included</small></div>
    <svg viewBox="0 0 220 145" role="img" aria-label={frame+' consensus '+signed(c.score)}><defs><linearGradient id={gradient+frame}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M25 105 A85 85 0 0 1 195 105" fill="none" stroke={c.score===null?'#39404a':'url(#'+gradient+frame+')'} strokeWidth="13" strokeLinecap="round"/>{c.score!==null&&<><line x1="110" y1="105" x2={110+73*Math.cos(angle)} y2={105+73*Math.sin(angle)} stroke="white" strokeWidth="2"/><circle cx="110" cy="105" r="4" fill="#8b7aff"/></>}<text x="110" y="92" fill="white" textAnchor="middle" fontSize="22">{signed(c.score)}</text><text x="25" y="133" fill="#e45560" fontSize="10">Bearish</text><text x="195" y="133" fill="#10b981" fontSize="10" textAnchor="end">Bullish</text></svg>
    <strong>{c.score===null?'No consensus':direction(c.score)} · {c.agreement}</strong>
    {c.rows.map(row=><div key={row.provider} className="consensus-provider"><div><b>{LABELS[row.provider]}</b><span className={row.status==='Included'?'':'sentiment-frame-warn'}>{signed(row.score)}</span></div><div className="consensus-track"><i style={{left:(row.score<0?50+row.score/2:50)+'%',width:Math.abs(row.score??0)/2+'%',background:row.score<0?'#e45560':'#10b981',opacity:row.status==='Included'?1:.35}}/></div><small>{row.status}{row.stamp?' · '+new Date(row.stamp).toLocaleString():''}</small><small>{row.model||'No saved model'}</small></div>)}

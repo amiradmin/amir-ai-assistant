@@ -5,7 +5,8 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
 from assistant.openrouter_client import ResponseError
-from assistant.sentiment import headlines,analyze,analyze_groq,analyze_openrouter
+from assistant import cloudflare_client
+from assistant.sentiment import headlines,analyze,analyze_groq,analyze_openrouter,analyze_cloudflare
 
 INTERVAL=timedelta(minutes=5)
 log=logging.getLogger(__name__)
@@ -27,8 +28,8 @@ def schedule(attempt, now, provider='gemini'):
     return {"next_analysis_at":due.isoformat(),"interval_seconds":300,
             "server_time":now.isoformat(),
             "auto_enabled":provider=="gemini" and os.getenv("SENTIMENT_AUTO_ENABLED","0")=="1",
-            "configured":bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "GROQ_API_KEY" if provider=="groq" else "OPENROUTER_API_KEY")),
-            "configured_model":os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")}
+            "configured":cloudflare_client.configured() if provider=="cloudflare" else bool(os.getenv("GEMINI_API_KEY" if provider=="gemini" else "GROQ_API_KEY" if provider=="groq" else "OPENROUTER_API_KEY")),
+            "configured_model":cloudflare_client.MODEL if provider=="cloudflare" else os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite") if provider=="gemini" else os.getenv("GROQ_SENTIMENT_MODEL","openai/gpt-oss-20b") if provider=="groq" else os.getenv("OPENROUTER_MODEL","openrouter/free")}
 
 def failure_message(stage, code, provider):
     name="Google News" if stage=="news" else provider.capitalize()
@@ -44,11 +45,11 @@ def failure_message(stage, code, provider):
 
 @api_view(["GET","POST"])
 def sentiment(request, provider="gemini"):
-    if provider not in ("gemini","groq","openrouter"):
+    if provider not in ("gemini","groq","openrouter","cloudflare"):
         return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
-    history="sentiment_history" if provider=="gemini" else "groq_sentiment_history" if provider=="groq" else "openrouter_sentiment_history"
-    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt" if provider=="groq" else "openrouter_sentiment_attempt"
-    lock_id=847123 if provider=="gemini" else 847125 if provider=="groq" else 847127
+    history="sentiment_history" if provider=="gemini" else "groq_sentiment_history" if provider=="groq" else f"{provider}_sentiment_history"
+    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt" if provider=="groq" else f"{provider}_sentiment_attempt"
+    lock_id=847123 if provider=="gemini" else 847125 if provider=="groq" else 847127 if provider=="openrouter" else 847129
     if request.method=="POST" and request.content_type!="application/json":
         return Response({"reason":"JSON_REQUIRED"},status=415)
     timing={}
@@ -92,7 +93,7 @@ def sentiment(request, provider="gemini"):
                 news_ok=True
                 stage="ai"
                 save_state("RUNNING",stage,news_ok=True,headline_count=len(items))
-                data=retry_unavailable(lambda retry:({"gemini":analyze,"groq":analyze_groq,"openrouter":analyze_openrouter}[provider])(items,timeout=10 if retry else (60 if provider=="openrouter" else 25)))
+                data=retry_unavailable(lambda retry:({"gemini":analyze,"groq":analyze_groq,"openrouter":analyze_openrouter,"cloudflare":analyze_cloudflare}[provider])(items,timeout=10 if retry else (60 if provider=="openrouter" else 25)))
             except HTTPError as exc:
                 code=exc.code
                 exc.close()
@@ -100,7 +101,8 @@ def sentiment(request, provider="gemini"):
                 log.warning("Sentiment %s %s upstream HTTP %s",provider,stage,code)
                 return Response({"reason":"UPSTREAM_HTTP_"+str(code),"attempt_status":health,**schedule(now,datetime.now(timezone.utc),provider)},status=503)
             except ResponseError as exc:
-                message="OpenRouter returned an unusable response ("+exc.code+"). Try again after the cooldown or choose another free model."
+                name="Cloudflare" if provider=="cloudflare" else "OpenRouter"
+                message=f"{name} could not return a complete headline analysis. Try again when analysis is available or choose another free model."
                 health=save_state("FAILED",stage,news_ok=news_ok,message=message)
                 log.warning("Sentiment %s %s validation failed: %s",provider,stage,exc.code)
                 return Response({"reason":exc.code,"attempt_status":health,**schedule(now,datetime.now(timezone.utc),provider)},status=503)
