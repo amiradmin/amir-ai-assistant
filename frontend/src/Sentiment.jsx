@@ -68,6 +68,8 @@ function ProviderTimeframes({provider,now}){
 function SentimentPanel({provider}){
  const name=provider==="openrouter"?"OpenRouter":provider==="groq"?"Groq":"Gemini";
  const gradient=useId();
+ const detailsId=useId();
+ const [expanded,setExpanded]=useState(false);
  const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Live Headlines');
  const [timing,setTiming]=useState(null),[now,setNow]=useState(Date.now()),[offset,setOffset]=useState(0);
  const pending=useRef(false);
@@ -92,10 +94,16 @@ function SentimentPanel({provider}){
  {(error||health?.message)&&<div className="sentiment-error" role="status">{error||health.message}{data&&<small>Showing the last successful analysis.</small>}</div>}
  <div className="sentiment-body"><svg viewBox="0 0 300 180" aria-label="Sentiment gauge"><defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M 40 130 A 110 110 0 0 1 260 130" fill="none" stroke={`url(#${gradient})`} strokeWidth="17" strokeLinecap="round"/>{Number.isFinite(score)&&<><line x1="150" y1="130" x2={150+98*Math.cos(angle)} y2={130+98*Math.sin(angle)} stroke="white" strokeWidth="3"/><circle cx="150" cy="130" r="6" fill="#8b7aff"/></>}<text x="150" y="115" fill="white" textAnchor="middle" fontSize="24">{score??'—'}</text><text x="150" y="153" fill="#aaa" textAnchor="middle" fontSize="11">SCORE −100 TO +100</text><text x="40" y="172" fill="#e45560" fontSize="11">Bearish</text><text x="260" y="172" fill="#10b981" fontSize="11" textAnchor="end">Bullish</text></svg><div><small>AI SYNTHESIS · {total} HEADLINES</small><h2>{data?(score>20?'BULLISH':score< -20?'BEARISH':'NEUTRAL / BALANCED'):'NOT ANALYZED'}</h2><div className="sentiment-labels">{['bullish','neutral','bearish'].map(k=><span key={k}>{k} {total?Math.round(data.counts[k]/total*100)+'%':'—'}</span>)}</div><div className="sentiment-bar">{total>0&&['bullish','neutral','bearish'].map((k,i)=><div key={k} style={{width:100*data.counts[k]/total+'%',background:['#10b981','#888','#ef476f'][i]}}/>)}</div><p>{data?.summary||'Run analysis to assess recent headlines. No fabricated sentiment.'}</p><small>{data?.created_at?new Date(data.created_at).toLocaleString()+(data.stale?' · STALE':''):'5-minute request cooldown'} · {data?.model||'No model result yet'} · Headline research only</small></div></div>
  <ProviderTimeframes provider={provider} now={now}/>
+ <div className="sentiment-details">
+ <button type="button" className="sentiment-details-toggle" aria-expanded={expanded} aria-controls={detailsId} onClick={()=>setExpanded(v=>!v)}>
+ <span><b>News &amp; analysis details</b><small>{total} headlines · Drivers &amp; Risks · Central Bank Stance</small></span><span className="sentiment-details-action">{expanded?'Collapse':'Expand'} <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" className={expanded?'expanded':''}><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
+ </button>
+ <div id={detailsId} hidden={!expanded} className="sentiment-details-content">
  <div className="tabs">{['Live Headlines','Drivers & Risks','Central Bank Stance'].map(t=><button key={t} className={tab===t?'active':''} onClick={()=>setTab(t)}>{t}</button>)}</div>
  {tab==='Live Headlines'&&data?.headlines.map(h=><article key={h.id} className="headline"><small>{h.source} · {new Date(h.published).toLocaleString()}</small><a href={h.url} target="_blank" rel="noreferrer">{h.title}</a><span className={h.score>10?'green':h.score< -10?'red':''}>{h.score}</span></article>)}
  {tab==='Drivers & Risks'&&<div><h3>Drivers</h3>{data?.drivers.map((v,i)=><p key={i}>{v}</p>)}<h3>Risks</h3>{data?.risks.map((v,i)=><p key={i}>{v}</p>)}</div>}
- {tab==='Central Bank Stance'&&<p>{data?.central_bank||'No evidence available.'}</p>}</section>
+ {tab==='Central Bank Stance'&&<p>{data?.central_bank||'No evidence available.'}</p>}
+ </div></div></section>
 }
 
 export default function Sentiment(){return <><ConsensusPanel/><SentimentPanel provider="gemini"/><SentimentPanel provider="groq"/><SentimentPanel provider="openrouter"/></>;}
