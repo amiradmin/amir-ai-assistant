@@ -1,0 +1,39 @@
+import React,{useEffect,useState,useRef,useId} from 'react';
+import {PROVIDERS,LABELS,FRAMES,consensus,direction} from './consensus.js';
+const signed=v=>v===null?'—':v>0?'+'+v:String(v);
+export default function ConsensusPanel(){
+ const [saved,setSaved]=useState({}),[now,setNow]=useState(Date.now());
+ const gradient=useId(),refresh=useRef(()=>{});
+ useEffect(()=>{
+  let alive=true,busy=false,queued=false;
+  const controller=new AbortController();
+  async function load(){
+   if(busy){queued=true;return;}busy=true;
+   try{
+    const entries=await Promise.all(PROVIDERS.map(async provider=>{
+     const endpoints={sentiment:provider==='gemini'?'/api/sentiment':'/api/sentiment/'+provider,skills:'/api/'+provider+'/skills'};
+     const pairs=await Promise.all(Object.entries(endpoints).map(async ([kind,url])=>{
+      try{const response=await fetch(url,{signal:controller.signal,cache:'no-store'});if(!response.ok)throw Error('Refresh failed');return [kind,{data:await response.json()}];}
+      catch{return [kind,{error:true}];}
+     }));
+     return [provider,Object.fromEntries(pairs)];
+    }));
+    if(alive)setSaved(Object.fromEntries(entries));
+   }finally{busy=false;if(alive&&queued){queued=false;load();}}
+  }
+  refresh.current=load;load();
+  const poll=setInterval(load,10000),clock=setInterval(()=>setNow(Date.now()),1000);
+  window.addEventListener('amir-analysis-saved',load);
+  return()=>{alive=false;controller.abort();clearInterval(poll);clearInterval(clock);window.removeEventListener('amir-analysis-saved',load);};
+ },[]);
+ return <section className="panel sentiment consensus"><div className="heading"><div><h2>AI Consensus Engine</h2><small>Gold / US Dollar · Gemini + Groq + OpenRouter</small></div><button className="gemini" onClick={()=>refresh.current()}>Refresh saved data</button></div>
+ <p className="consensus-note">Equal-weight mean of eligible scores. At least two providers required. Technical scores must use the same closed candle; provisional, stale and unavailable data are excluded. Headline reports must be under two hours old with headlines no older than 24 hours. Different headline sets may be compared. Agreement is not prediction accuracy. No additional AI calls.</p>
+ <div className="consensus-grid">{['Fundamental',...Object.keys(FRAMES)].map(frame=>{
+  const c=consensus(saved,frame,now),angle=Math.PI+((c.score??0)+100)*Math.PI/200;
+  return <article className="sentiment-frame consensus-card" key={frame}><div className="heading"><b>{frame}</b><small>{c.count}/3 included</small></div>
+   <svg viewBox="0 0 220 145" role="img" aria-label={frame+' consensus '+signed(c.score)}><defs><linearGradient id={gradient+frame}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M25 105 A85 85 0 0 1 195 105" fill="none" stroke={c.score===null?'#39404a':'url(#'+gradient+frame+')'} strokeWidth="13" strokeLinecap="round"/>{c.score!==null&&<><line x1="110" y1="105" x2={110+73*Math.cos(angle)} y2={105+73*Math.sin(angle)} stroke="white" strokeWidth="2"/><circle cx="110" cy="105" r="4" fill="#8b7aff"/></>}<text x="110" y="92" fill="white" textAnchor="middle" fontSize="22">{signed(c.score)}</text><text x="25" y="133" fill="#e45560" fontSize="10">Bearish</text><text x="195" y="133" fill="#10b981" fontSize="10" textAnchor="end">Bullish</text></svg>
+   <strong>{c.score===null?'No consensus':direction(c.score)} · {c.agreement}</strong>
+   {c.rows.map(row=><div key={row.provider} className="consensus-provider"><div><b>{LABELS[row.provider]}</b><span className={row.status==='Included'?'':'sentiment-frame-warn'}>{signed(row.score)}</span></div><div className="consensus-track"><i style={{left:(row.score<0?50+row.score/2:50)+'%',width:Math.abs(row.score??0)/2+'%',background:row.score<0?'#e45560':'#10b981',opacity:row.status==='Included'?1:.35}}/></div><small>{row.status}{row.stamp?' · '+new Date(row.stamp).toLocaleString():''}</small><small>{row.model||'No saved model'}</small></div>)}
+  </article>;
+ })}</div></section>;
+}

@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {consensus} from './consensus.js';
+const now=Date.parse('2026-12-08T10:00:00Z'),stamp=new Date(now-60000).toISOString();
+const entry=(score,extra={})=>({skills:{data:{timeframes:{M15:{score,as_of:stamp,...extra}}}}});
+test('equal weight and agreement',()=>{const c=consensus({gemini:entry(30),groq:entry(40),openrouter:entry(50)},'M15',now);assert.equal(c.score,40);assert.equal(c.count,3);assert.equal(c.agreement,'3/3 agree');});
+test('exclude provisional and stale',()=>{const c=consensus({gemini:entry(30),groq:entry(40,{provisional:true}),openrouter:entry(50,{stale:true})},'M15',now);assert.equal(c.score,null);assert.equal(c.count,1);});
+test('exclude mismatched candle',()=>{const c=consensus({gemini:entry(30),groq:entry(-40),openrouter:entry(90,{as_of:new Date(now-960000).toISOString()})},'M15',now);assert.equal(c.score,-5);assert.equal(c.count,2);assert.equal(c.agreement,'Mixed opinions');});
+test('fundamental requires fresh headlines',()=>{const item={sentiment:{data:{score:10,created_at:stamp,headlines:[{published:stamp}]}}};const c=consensus({gemini:item,groq:item,openrouter:{sentiment:{data:{score:90,created_at:stamp,headlines:[]}}}},'Fundamental',now);assert.equal(c.count,2);assert.equal(c.score,10);});
+test('no result or failed refresh cannot vote',()=>{assert.equal(consensus({gemini:{skills:{error:true}},groq:entry(20)},'M15',now).score,null);});

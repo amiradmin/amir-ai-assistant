@@ -1,5 +1,6 @@
 import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
+import ConsensusPanel from './ConsensusPanel.jsx';
 const FRAME_MINUTES={M15:15,H1:60,H4:240};
 function TimeframeGauge({tf,assessment,now}){
  const gradient=useId();
@@ -38,7 +39,7 @@ function ProviderTimeframes({provider,now}){
    if(Number.isFinite(data.retry_after))setUntil(Date.now()+data.retry_after*1000);
    if(!response.ok)throw Error(data.message||data.reason||'Analysis unavailable');
    setReport(data);setReady(true);setRefreshError(false);
-   if(run)setError('');
+   if(run){setError('');window.dispatchEvent(new Event('amir-analysis-saved'));}
   }catch(e){if(alive.current&&!controller.signal.aborted){if(run)setError(e.message);else setRefreshError(true);}}
   finally{
    if(alive.current&&!controller.signal.aborted){
@@ -77,7 +78,7 @@ function SentimentPanel({provider}){
    const d=await r.json();
    if(d.next_analysis_at){setTiming(d);setOffset(new Date(d.server_time).getTime()-Date.now());}
    if(!r.ok||d.reason){if(run||d.reason!=='NO_ANALYSIS')setError(d.attempt_status?.message||d.reason||'Unavailable');else setError('');return;}
-   setData(d);setError('');
+   setData(d);setError('');if(run)window.dispatchEvent(new Event('amir-analysis-saved'));
   }catch{setError('API unavailable');}finally{pending.current=false;setBusy(false);}
  }
  useEffect(()=>{load();const poll=setInterval(()=>load(),10000);const clock=setInterval(()=>setNow(Date.now()),1000);return()=>{clearInterval(poll);clearInterval(clock);};},[]);
@@ -97,4 +98,4 @@ function SentimentPanel({provider}){
  {tab==='Central Bank Stance'&&<p>{data?.central_bank||'No evidence available.'}</p>}</section>
 }
 
-export default function Sentiment(){return <><SentimentPanel provider="gemini"/><SentimentPanel provider="groq"/><SentimentPanel provider="openrouter"/></>;}
+export default function Sentiment(){return <><ConsensusPanel/><SentimentPanel provider="gemini"/><SentimentPanel provider="groq"/><SentimentPanel provider="openrouter"/></>;}
