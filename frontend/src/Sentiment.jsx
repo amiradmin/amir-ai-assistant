@@ -109,8 +109,8 @@ function ProviderTimeframes({provider,now,monitor}){
  {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
  {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
- <ProviderTradeBias provider={provider} report={report} now={now} showLevel={provider!=='gemini' || !monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
- {provider === 'gemini' && monitor && <TradeSetup monitor={monitor}/>}
+ <ProviderTradeBias provider={provider} report={report} now={now} showLevel={!monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
+ {monitor && <TradeSetup monitor={monitor}/>}
  <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
@@ -166,6 +166,6 @@ function SentimentPanel({provider,signalsPage,monitor}){
  </section>;
 }
 
-export default function Sentiment({signalsPage=false,monitor}){
- return <><ConsensusPanel signalsPage={signalsPage}/>{PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage} monitor={monitor}/>)}</>;
+export default function Sentiment({signalsPage=false,monitors}){
+ return <><ConsensusPanel signalsPage={signalsPage}/>{PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage} monitor={monitors?.[provider]}/>)}</>;
 }

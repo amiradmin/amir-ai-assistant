@@ -73,7 +73,11 @@ function usePageRoute() {
  return [page, setPage];
 }
 function App(){
- const monitor = useManualSetup();
+ const gemini = useManualSetup('gemini');
+ const groq = useManualSetup('groq');
+ const cloudflare = useManualSetup('cloudflare');
+ const monitors = { gemini, groq, cloudflare };
+ const [chartProvider, setChartProvider] = useState('gemini');
  const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState(''),[filter,setFilter]=useState('All');
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
@@ -90,10 +94,12 @@ function App(){
  })[brain.reason] ?? 'No validated model result is available.' : 'Checking model status…';
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
  const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
- const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><Chart bars={bars} setupData={monitor.data} timeframe={tf}/><small>{last?'Last closed bar: '+new Date(last.time*1000).toISOString():'No market data'} · UTC</small></section>;
+ const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><label>Chart setup <select value={chartProvider} onChange={event => setChartProvider(event.target.value)}>
+ {PROVIDERS.map(provider => <option key={provider} value={provider}>{LABELS[provider]}</option>)}
+ </select></label><Chart bars={bars} setupData={monitors[chartProvider].data} timeframe={tf}/><small>{last?'Last closed bar: '+new Date(last.time*1000).toISOString():'No market data'} · UTC</small></section>;
  const table=<section className="panel"><div className="heading"><h2>Market Watch</h2><input placeholder="Search markets" value={search} onChange={e=>setSearch(e.target.value)}/></div><table><thead><tr>{['Asset','Last close','Bar change','Spread','Action'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{'xauusd gold'.includes(search.toLowerCase())&&<tr><td><b>XAUUSD</b><small>Gold / US Dollar</small></td><td>{fmt(last?.close)}</td><td className={change>=0?'green':'red'}>{fmt(change)}%</td><td>{last?.spread??'—'}</td><td><button onClick={()=>setPage('Terminal')}>View chart</button></td></tr>}</tbody></table></section>;
  return <><header className="terminal-header"><div className="brand"><Activity color="#3c8aff"/> AMIR<span>AI</span></div><nav aria-label="Amir AI sections">{nav.map(([n,I])=><button key={n} className={page===n?'selected':''} aria-current={page===n?'page':undefined} onClick={()=>setPage(n)}><I size={17}/>{n}</button>)}</nav><div className="status"><ShieldCheck size={16}/> Read only</div></header><div className="ticker"><b>XAUUSD</b><span>{fmt(last?.close)}</span><span className={change>=0?'green':'red'}>{fmt(change)}%</span><span>{status}</span><button onClick={load}><RefreshCw size={14}/></button></div><main><div className="heading"><div><h1>{page}</h1><p>Amir AI Trading Assistant · Manual decision support</p></div><span className="pill">{status}</span></div>
- {page==='Dashboard'&&<><div className="cards">{[['Account balance','—','Not connected'],['Equity','—','Not connected'],['Gold last close',fmt(last?.close),tf+' stored candle'],['AI signals','0','No validated model']].map(([a,b,c])=><section className="panel metric" key={a}><small>{a}</small><strong>{b}</strong><small>{c}</small></section>)}</div><div>{chart}</div><Sentiment monitor={monitor}/>{table}</>}
+ {page==='Dashboard'&&<><div className="cards">{[['Account balance','—','Not connected'],['Equity','—','Not connected'],['Gold last close',fmt(last?.close),tf+' stored candle'],['AI signals','0','No validated model']].map(([a,b,c])=><section className="panel metric" key={a}><small>{a}</small><strong>{b}</strong><small>{c}</small></section>)}</div><div>{chart}</div><Sentiment monitors={monitors}/>{table}</>}
  {page==='AI Intelligence'&&<Intelligence/>}
  {page==='Trade Decision'&&<Decision/>}
  {page==='Trade Setup History'&&<SetupHistory/>}
@@ -124,7 +130,7 @@ function App(){
    </div>
   </details>
  </section>
- <Sentiment signalsPage monitor={monitor}/>
+ <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;
 }

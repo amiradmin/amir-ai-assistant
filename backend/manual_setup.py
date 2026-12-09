@@ -20,6 +20,7 @@ from assistant.manual_setup import (
 from assistant.timescale_store import connection, fetch_bars
 
 LOG = logging.getLogger(__name__)
+PROVIDERS = {"gemini": "Gemini", "groq": "Groq", "cloudflare": "Cloudflare"}
 
 
 def settings():
@@ -62,20 +63,21 @@ def quote_and_specification(conn, now):
     return quote, {key: spec[key] for key in (*keys, "currency", "stops_level")}, None
 
 
-def candidate(report, now, policy, bars, hourly):
+def candidate(report, now, policy, bars, hourly, provider="gemini"):
+    name = PROVIDERS[provider]
     if not report:
-        return None, {}, "No saved Gemini report"
+        return None, {}, f"No saved {name} report"
     stamp, payload = report
     frames = payload.get("timeframes", {})
     scores = {tf: frames.get(tf, {}).get("score") for tf in ("M15", "H1", "H4")}
-    if payload.get("provider") != "gemini" or payload.get("evidence", {}).get("symbol") != SYMBOL:
-        return None, scores, "Gemini report provenance or symbol is unavailable"
+    if payload.get("provider") != provider or payload.get("evidence", {}).get("symbol") != SYMBOL:
+        return None, scores, f"{name} report provenance or symbol is unavailable"
     if not 0 <= now - stamp.timestamp() < policy.ttl:
-        return None, scores, "Saved Gemini report has expired"
+        return None, scores, f"Saved {name} report has expired"
     if not all(type(scores[tf]) is int and frames[tf].get("evidence_status") == "AVAILABLE"
                and frames[tf].get("stale") is False and frames[tf].get("provisional") is False
                for tf in ("M15", "H1")):
-        return None, scores, "Gemini M15 and H1 assessments must use fresh, verified evidence"
+        return None, scores, f"{name} M15 and H1 assessments must use fresh, verified evidence"
     if score_bias(scores) == "NEUTRAL":
         return None, scores, "M15 and H1 scores do not agree beyond the directional threshold"
     for tf, series, step in (("M15", bars, 900), ("H1", hourly, 3600)):
@@ -90,20 +92,20 @@ def candidate(report, now, policy, bars, hourly):
     if not valid_price(level) or not isclose(
         level, extreme(bar[field] for bar in bars[-21:-1]), abs_tol=0.000001, rel_tol=0
     ):
-        return None, scores, "Stored M15 range disagrees with Gemini report evidence"
+        return None, scores, f"Stored M15 range disagrees with {name} report evidence"
     return int(stamp.timestamp() * 1_000_000), scores, None
 
 
-def save(conn, setup):
+def save(conn, provider, setup):
     conn.execute(
-        """INSERT INTO manual_trade_setup VALUES (%s,%s)
-           ON CONFLICT (analysis_at) DO UPDATE SET payload=EXCLUDED.payload""",
-        (setup["id"], Jsonb(setup)),
+        """INSERT INTO manual_trade_setup (provider,analysis_at,payload) VALUES (%s,%s,%s)
+           ON CONFLICT (provider,analysis_at) DO UPDATE SET payload=EXCLUDED.payload""",
+        (provider, setup["id"], Jsonb(setup)),
     )
 
 
-def public_setup(setup):
-    return {key: value for key, value in setup.items() if key != "identity"}
+def public_setup(provider, setup):
+    return dict({key: value for key, value in setup.items() if key != "identity"}, provider=provider)
 
 
 def score_bias(scores):
@@ -124,8 +126,6 @@ def h4_is_available(payload):
 def cycle(conn, policy, now):
     # Serialize monitor instances across deployments and persist a complete snapshot.
     conn.execute("SELECT pg_advisory_xact_lock(847137)")
-    row = conn.execute("SELECT payload FROM manual_trade_setup ORDER BY analysis_at DESC LIMIT 1").fetchone()
-    setup = row[0] if row else None
     bars = fetch_bars(conn, SYMBOL, "M15", 50)
     hourly = fetch_bars(conn, SYMBOL, "H1", 50)
     quote, spec, issue = quote_and_specification(conn, now)
@@ -147,11 +147,22 @@ def cycle(conn, policy, now):
                 if not receipt or receipt[0].timestamp() > now:
                     issue = f"{name}: No receipt proving the latest candle was stored after close"
 
-    report = conn.execute(
-        "SELECT created_at,payload FROM gemini_skill_reports ORDER BY created_at DESC LIMIT 1"
-    ).fetchone()
     if policy.extra_cost is None and issue is None:
         issue = "Configure round-trip slippage and commission in price units"
+    for provider in PROVIDERS:
+        update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue)
+
+
+def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue):
+    row = conn.execute(
+        "SELECT payload FROM manual_trade_setup WHERE provider=%s ORDER BY analysis_at DESC LIMIT 1",
+        (provider,),
+    ).fetchone()
+    setup = row[0] if row else None
+    # Provider keys are allowlisted above and map to the existing saved-report tables.
+    report = conn.execute(
+        f"SELECT created_at,payload FROM {provider}_skill_reports ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()
     if setup and setup["status"] not in TERMINAL:
         frozen = Policy(**setup["policy"])
         if identity and setup["identity"] != identity:
@@ -159,10 +170,10 @@ def cycle(conn, policy, now):
         if not issue and quote["ask"] - quote["bid"] > setup["atr"] * frozen.max_spread_atr:
             issue = "Live spread exceeds the configured ATR limit"
         advance(setup, now, bars, hourly, quote, spec, frozen, issue)
-        save(conn, setup)
+        save(conn, provider, setup)
         candidate_reason = None
     elif issue is None:
-        report_id, scores, candidate_reason = candidate(report, now, policy, bars, hourly)
+        report_id, scores, candidate_reason = candidate(report, now, policy, bars, hourly, provider)
         if report_id and (setup is None or (
             report_id > setup["id"] and bars[-1]["time"] > setup["seed_candle"]
         )):
@@ -173,7 +184,7 @@ def cycle(conn, policy, now):
                 setup = dict(proposed, id=report_id, policy=asdict(policy), identity=identity,
                              analysis_at=report[0].timestamp(), h4_available=h4_is_available(report[1]))
                 transition(setup, "WAIT_FOR_BREAKOUT", now)
-                save(conn, setup)
+                save(conn, provider, setup)
     else:
         candidate_reason = None
 
@@ -181,16 +192,17 @@ def cycle(conn, policy, now):
         checks = setup.setdefault("data_checks", [])
         if (checks[-1]["reason"] if checks else None) != issue:
             checks.append({"at": now, "reason": issue})
-            save(conn, setup)
+            save(conn, provider, setup)
 
     pending = conn.execute(
-        "SELECT payload FROM manual_trade_setup WHERE payload->'outcome'->>'status'='OBSERVING'"
+        "SELECT payload FROM manual_trade_setup WHERE provider=%s AND payload->'outcome'->>'status'='OBSERVING'",
+        (provider,),
     ).fetchall()
     for (record,) in pending:
         before = dict(record["outcome"])
         observe(record, quote if record["identity"] == identity else None, now)
         if before != record["outcome"]:
-            save(conn, record)
+            save(conn, provider, record)
             if setup and setup["id"] == record["id"]:
                 setup = record
 
@@ -200,13 +212,14 @@ def cycle(conn, policy, now):
     price = quote["ask" if setup and setup["direction"] == "BUY" else "bid"] if quote else None
     zone = (setup.get("levels") or {}).get("zone") if setup else None
     recent = conn.execute(
-        "SELECT payload FROM manual_trade_setup ORDER BY analysis_at DESC LIMIT 8"
+        "SELECT payload FROM manual_trade_setup WHERE provider=%s ORDER BY analysis_at DESC LIMIT 8",
+        (provider,),
     ).fetchall()
     frames = report[1].get("timeframes", {}) if report and 0 <= now - report[0].timestamp() < policy.ttl else {}
     bias = score_bias({tf: frames.get(tf, {}).get("score") for tf in ("M15", "H1")})
     payload = {
-        "checked_at": now, "symbol": SYMBOL, "strategy": STRATEGY, "status": status,
-        "next_action": ACTIONS[status], "data_issue": issue,
+        "checked_at": now, "provider": provider, "symbol": SYMBOL, "strategy": STRATEGY, "status": status,
+        "next_action": ACTIONS[status].replace("Gemini", PROVIDERS[provider]), "data_issue": issue,
         "reason": setup["reason"] if setup else candidate_reason,
         "bias": bias,
         "recent_events": [{key: item[key] for key in ("id", "direction", "events")} for (item,) in recent],
@@ -215,13 +228,13 @@ def cycle(conn, policy, now):
         "distance": max(zone[0] - price, price - zone[1], 0) if zone and price else None,
         "analysis_at": setup["analysis_at"] if setup else report[0].timestamp() if report else None,
         "h4_available": setup["h4_available"] if setup else bool(report and h4_is_available(report[1])),
-        "setup": public_setup(setup) if setup else None,
+        "setup": public_setup(provider, setup) if setup else None,
         "specification": spec if status == "ENTRY_CONFIRMED" else None,
     }
     conn.execute(
-        """INSERT INTO manual_trade_monitor VALUES (TRUE,%s)
-           ON CONFLICT (singleton) DO UPDATE SET payload=EXCLUDED.payload""",
-        (Jsonb(payload),),
+        """INSERT INTO manual_trade_monitor (provider,payload) VALUES (%s,%s)
+           ON CONFLICT (provider) DO UPDATE SET payload=EXCLUDED.payload""",
+        (provider, Jsonb(payload)),
     )
 
 
@@ -244,9 +257,12 @@ def unavailable():
 
 @api_view(["GET"])
 def current(request):
+    provider = request.query_params.get("provider", "gemini")
+    if provider not in PROVIDERS:
+        return Response({"detail": "Unknown setup provider"}, status=422)
     try:
         with connection() as conn:
-            row = conn.execute("SELECT payload FROM manual_trade_monitor WHERE singleton").fetchone()
+            row = conn.execute("SELECT payload FROM manual_trade_monitor WHERE provider=%s", (provider,)).fetchone()
     except Error:
         row = None
     now = time.time()
@@ -264,6 +280,9 @@ def current(request):
 
 @api_view(["GET"])
 def history(request):
+    provider = request.query_params.get("provider", "gemini")
+    if provider not in PROVIDERS:
+        return Response({"detail": "Unknown setup provider"}, status=422)
     try:
         before = int(request.query_params.get("before", str(2**63 - 1)))
         if not 0 < before <= 2**63 - 1:
@@ -272,10 +291,10 @@ def history(request):
         return Response({"detail": "Invalid history cursor"}, status=422)
     with connection() as conn:
         rows = conn.execute(
-            "SELECT payload FROM manual_trade_setup WHERE analysis_at < %s ORDER BY analysis_at DESC LIMIT 26",
-            (before,),
+            "SELECT payload FROM manual_trade_setup WHERE provider=%s AND analysis_at < %s ORDER BY analysis_at DESC LIMIT 26",
+            (provider, before),
         ).fetchall()
-    return Response({"setups": [public_setup(row[0]) for row in rows[:25]],
+    return Response({"setups": [public_setup(provider, row[0]) for row in rows[:25]],
                      "next_before": rows[24][0]["id"] if len(rows) > 25 else None})
 
 

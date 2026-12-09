@@ -6,9 +6,8 @@ Never use down -v unless intentionally deleting database volumes. No automatic o
 
 ## Manual setup monitor
 
-The `manual-setup-worker` service reads stored Gemini reports, closed M15/H1
-candles, broker telemetry and the broker probe. It does not call Gemini or submit
-orders. The market API initializer creates `manual_trade_setup` and
+The `manual-setup-worker` service reads stored Gemini, Groq and Cloudflare reports, closed M15/H1
+candles, broker telemetry and the broker probe. It monitors setups from saved reports without requesting new AI analysis. The market API initializer creates `manual_trade_setup` and
 `manual_trade_monitor` on startup. The setup worker starts after the API is healthy.
 
 Set `MANUAL_SETUP_EXTRA_COST` in the deployment environment to your estimated
@@ -21,12 +20,11 @@ edge. A report expires after 5,400 seconds by default. Configure overrides with
 `MANUAL_SETUP_ENTRY_ATR`, `MANUAL_SETUP_STOP_ATR` and
 `MANUAL_SETUP_MAX_SPREAD_ATR`. Settings are frozen per setup.
 
-M15 and H1 need 50 verified closed bars each and a fresh, strict Gemini
-assessment. H4 is optional. Price and sizing require one connected broker
+M15 and H1 need 50 verified closed bars each and a fresh, strict assessment from the selected provider. H4 is optional. Price and sizing require one connected broker
 account and a recent broker probe matching its server, symbol and currency.
 Sizing uses the broker's quoted account units directly, including cents on cent
 accounts, and requires a balance entered in those same units. The dashboard can
-show Gemini's bias while actionable monitoring remains blocked.
+show each provider’s bias while actionable monitoring remains blocked.
 
 The history page reports quote levels observed for up to 24 hours after
 confirmation. Observations sample the stored telemetry and can miss price moves
@@ -41,3 +39,9 @@ git pull --ff-only origin main
 docker compose up -d --build market-api manual-setup-worker frontend
 docker compose ps market-api manual-setup-worker frontend
 ```
+
+Groq and Cloudflare use the same manual state machine with independent reports,
+setup histories, browser alert preferences, and chart overlays. The initializer
+assigns existing setup history to Gemini. The read-only setup endpoints accept
+`?provider=gemini`, `?provider=groq`, or `?provider=cloudflare`, with Gemini as
+the default.

@@ -63,7 +63,7 @@ def test_monitor_persists_setup_and_cannot_reuse_old_report(monkeypatch):
                         ON CONFLICT(id) DO UPDATE SET received_at=EXCLUDED.received_at""",
                      (stamp(instant), Jsonb(spec)))
         manual_setup.cycle(conn, policy, instant)
-        return conn.execute("SELECT payload FROM manual_trade_monitor").fetchone()[0]
+        return conn.execute("SELECT payload FROM manual_trade_monitor WHERE provider='gemini'").fetchone()[0]
 
     with connection() as conn:
         conn.execute(SCHEMA)
@@ -74,6 +74,8 @@ def test_monitor_persists_setup_and_cannot_reuse_old_report(monkeypatch):
             CREATE TABLE ea_snapshot(received_at TIMESTAMPTZ,payload JSONB);
             CREATE TABLE ea_market_probe(id INTEGER PRIMARY KEY,received_at TIMESTAMPTZ,payload JSONB);
             CREATE TABLE gemini_skill_reports(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB);
+            CREATE TABLE groq_skill_reports(LIKE gemini_skill_reports INCLUDING ALL);
+            CREATE TABLE cloudflare_skill_reports(LIKE gemini_skill_reports INCLUDING ALL);
             CREATE TABLE market_ingestion_events(symbol TEXT,timeframe TEXT,candle_open TIMESTAMPTZ,received_at TIMESTAMPTZ);
         """)
         for candle in fixture.bars:
@@ -81,6 +83,16 @@ def test_monitor_persists_setup_and_cannot_reuse_old_report(monkeypatch):
         for candle in hourly:
             store_bar(conn, "H1", candle, 3600)
         conn.execute("INSERT INTO gemini_skill_reports VALUES (%s,%s)", (stamp(now - 1), Jsonb(report)))
+        conn.execute("INSERT INTO groq_skill_reports VALUES (%s,%s)",
+                     (stamp(now - 1), Jsonb(dict(report, provider="groq"))))
+        cloudflare = dict(
+            report, provider="cloudflare",
+            evidence={"symbol": SYMBOL, "technical": {"M15": {"prior_20_low": 98.9}}},
+            timeframes={key: dict(frame, score=-frame["score"]) for key, frame in report["timeframes"].items()},
+        )
+        conn.execute("INSERT INTO cloudflare_skill_reports VALUES (%s,%s)",
+                     (stamp(now - 1), Jsonb(cloudflare)))
+
         setup = run(conn, now, 99.5)
         assert setup["status"] == "WAIT_FOR_BREAKOUT"
         assert not setup["h4_available"]
@@ -113,6 +125,16 @@ def test_monitor_persists_setup_and_cannot_reuse_old_report(monkeypatch):
     assert current["status"] == "ENTRY_CONFIRMED"
     assert current["specification"]["currency"] == "USC"
     assert "identity" not in current["setup"]
+    groq = client.get("/manual-setup?provider=groq").json()
+    cloudflare = client.get("/manual-setup?provider=cloudflare").json()
+    assert groq["status"] == "ENTRY_CONFIRMED"
+    assert groq["setup"]["provider"] == "groq"
+    assert groq["setup"]["id"] == current["setup"]["id"]
+    assert cloudflare["status"] == "WAIT_FOR_BREAKOUT"
+    assert cloudflare["setup"]["direction"] == "SELL"
+    assert cloudflare["setup"]["breakout"] == 98.9
+    assert client.get("/manual-setup?provider=openrouter").status_code == 422
+    assert client.get("/manual-setup/history?provider=cloudflare").json()["setups"][0]["provider"] == "cloudflare"
     history = client.get("/manual-setup/history").json()["setups"]
     assert [event["status"] for event in history[0]["events"]] == [
         "WAIT_FOR_BREAKOUT", "WAIT_FOR_RETEST", "WAIT_FOR_CONFIRMATION", "ENTRY_CONFIRMED",
@@ -130,6 +152,26 @@ def test_monitor_persists_setup_and_cannot_reuse_old_report(monkeypatch):
             store_bar(conn, "H1", dict(hourly[-1], time=latest_h1), 3600)
         assert run(conn, expired, 100.55)["status"] == "SETUP_EXPIRED"
         assert run(conn, expired + 1, 100.55)["status"] == "SETUP_EXPIRED"
-        assert conn.execute("SELECT count(*) FROM manual_trade_setup").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM manual_trade_setup").fetchone()[0] == 3
         assert manual_setup.candidate((stamp(now - 1), report), expired, policy,
                                       fixture.bars, hourly)[2] == "Saved Gemini report has expired"
+
+
+
+def test_existing_gemini_history_migrates_without_losing_rows(monkeypatch):
+    with connection() as conn:
+        conn.execute("CREATE SCHEMA manual_setup_upgrade")
+    monkeypatch.setenv("PGOPTIONS", "-c search_path=manual_setup_upgrade,public")
+    with connection() as conn:
+        conn.execute("""
+            CREATE TABLE manual_trade_setup(analysis_at BIGINT PRIMARY KEY,payload JSONB NOT NULL);
+            CREATE TABLE manual_trade_monitor(singleton BOOLEAN PRIMARY KEY CHECK(singleton),payload JSONB NOT NULL);
+            INSERT INTO manual_trade_setup VALUES (42,'{"id":42}');
+            INSERT INTO manual_trade_monitor VALUES (TRUE,'{"status":"WAIT_FOR_BREAKOUT"}');
+        """)
+        conn.execute(SCHEMA)
+        conn.execute(SCHEMA)
+        assert conn.execute("SELECT provider,payload FROM manual_trade_setup").fetchone() == ("gemini", {"id": 42})
+        assert conn.execute("SELECT provider,payload FROM manual_trade_monitor").fetchone() == (
+            "gemini", {"status": "WAIT_FOR_BREAKOUT"},
+        )

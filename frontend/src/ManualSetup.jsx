@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { LABELS, PROVIDERS } from './consensus.js';
 import { EVENT_LABEL, STATUS_LABEL, newEvents, positionSize } from './manualSetup.js';
 import './manualSetup.css';
 
@@ -11,12 +12,13 @@ const currencyUnits = currency => currency === 'USD' ? 'USD dollars'
   : ['USC', 'USCENT', 'USD CENT'].includes(currency?.toUpperCase()) ? `${currency} (US cents)`
   : `${currency} as displayed by MT5`;
 
-export function useManualSetup() {
+export function useManualSetup(provider) {
+  const preference = provider === 'gemini' ? 'manual-setup-browser' : `manual-setup-browser-${provider}`;
   const [data, setData] = useState(null);
   const [alerts, setAlerts] = useState([]);
   const [browserEnabled, setBrowserEnabled] = useState(
     () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
-      && localStorage.getItem('manual-setup-browser') === 'yes'
+      && localStorage.getItem(preference) === 'yes'
   );
   const baseline = useRef(Date.now() / 1000);
   const seen = useRef(new Set());
@@ -31,7 +33,7 @@ export function useManualSetup() {
       if (pending) return;
       pending = true;
       try {
-        const response = await fetch('/api/manual-setup', {
+        const response = await fetch(`/api/manual-setup?provider=${provider}`, {
           cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]),
         });
         if (!response.ok && response.status !== 503) throw new Error();
@@ -45,12 +47,12 @@ export function useManualSetup() {
         if (browser.current && Notification.permission === 'granted') {
           for (const event of events) {
             if (event.status === 'ENTRY_CONFIRMED' && (value.status !== 'ENTRY_CONFIRMED' || event.key !== `${value.setup?.id}:ENTRY_CONFIRMED`)) continue;
-            const key = 'manual-setup-notified';
+            const key = provider === 'gemini' ? 'manual-setup-notified' : `manual-setup-notified-${provider}`;
             const notified = JSON.parse(localStorage.getItem(key) || '[]');
             if (notified.includes(event.key)) continue;
             localStorage.setItem(key, JSON.stringify([...notified.slice(-63), event.key]));
             try {
-              new Notification(EVENT_LABEL[event.status], { body: `${value.symbol} · ${event.direction}`, tag: event.key });
+              new Notification(EVENT_LABEL[event.status], { body: `${LABELS[provider]} · ${value.symbol} · ${event.direction}`, tag: `${provider}:${event.key}` });
             } catch {
               // The dashboard alert remains available when the platform blocks native notifications.
             }
@@ -65,14 +67,14 @@ export function useManualSetup() {
     poll();
     const timer = setInterval(poll, 5000);
     return () => { active = false; controller.abort(); clearInterval(timer); };
-  }, []);
+  }, [provider]);
 
   async function toggleBrowser() {
     const enabled = !browserEnabled && await Notification.requestPermission() === 'granted';
-    localStorage.setItem('manual-setup-browser', enabled ? 'yes' : 'no');
+    localStorage.setItem(preference, enabled ? 'yes' : 'no');
     setBrowserEnabled(enabled);
   }
-  return { data, alerts, browserEnabled, toggleBrowser };
+  return { provider, data, alerts, browserEnabled, toggleBrowser };
 }
 
 function Sizing({ spec, levels }) {
@@ -92,7 +94,7 @@ function Sizing({ spec, levels }) {
 }
 
 export function TradeSetup({ monitor }) {
-  const { data, alerts, toggleBrowser, browserEnabled } = monitor;
+  const { provider, data, alerts, toggleBrowser, browserEnabled } = monitor;
   const [feedback, setFeedback] = useState('');
   const setup = data?.setup;
   const status = data?.status ?? 'DATA_NOT_READY';
@@ -116,7 +118,7 @@ export function TradeSetup({ monitor }) {
     ['Distance to entry zone', number(data?.distance)],
     ['Setup quality (score alignment)', Number.isFinite(setup?.quality) ? `${setup.quality}/100` : '—'],
     ['Setup expires', date(setup?.expires_at)],
-    ['Gemini analysis', date(data?.analysis_at)],
+    [`${LABELS[provider]} analysis`, date(data?.analysis_at)],
     ['Data quality', data?.data_issue ?? (data ? 'Verified for M15 / H1' : 'Checking monitor…')],
   ];
   async function copy(value) {
@@ -125,16 +127,16 @@ export function TradeSetup({ monitor }) {
   }
   function copyAll() {
     const plan = [
-      `${setup.direction} ${setup.symbol} · setup ${setup.id}`, setup.strategy,
+      `${LABELS[provider]} · ${setup.direction} ${setup.symbol} · setup ${setup.id}`, setup.strategy,
       `Breakout ${raw(setup.breakout)} · Entry ${raw(levels.entry)} · Zone ${levels.zone.map(raw).join('–')}`,
       `SL ${raw(levels.stop)} · TP1 ${raw(levels.tp1)} · TP2 ${raw(levels.tp2)}`,
       `Reward / risk to TP1 ${levels.reward_risk.toFixed(2)}:1 · Expires ${date(setup.expires_at)}`,
     ];
     copy(plan.join('\n'));
   }
-  return <section className="manual-setup" aria-labelledby="manual-setup-title">
+  return <section className="manual-setup" aria-labelledby={`manual-setup-title-${provider}`}>
     <div className="heading">
-      <h3 id="manual-setup-title">Trade Setup</h3>
+      <h3 id={`manual-setup-title-${provider}`}>Trade Setup</h3>
       <b className={`manual-status ${statusColor}`}>{STATUS_LABEL[status]}</b>
     </div>
     <p className="manual-action" role="status">{data?.next_action ?? 'Do not trade. Waiting for the setup monitor.'}</p>
@@ -146,7 +148,7 @@ export function TradeSetup({ monitor }) {
     <p><small>{data?.h4_available ? 'H4 context is available.' : 'H4 analysis is missing, stale or unverified. It is optional for this strategy.'}</small></p>
     <div className="manual-buttons">
       {confirmed && <button onClick={copyAll}>Copy complete setup</button>}
-      <a href="/trade-setup-history">Setup history</a>
+      <a href={`/trade-setup-history?provider=${provider}`}>Setup history</a>
       {typeof Notification !== 'undefined' && Notification.permission !== 'denied' &&
         <button onClick={toggleBrowser} aria-pressed={browserEnabled}>Browser alerts {browserEnabled ? 'on' : 'off'}</button>}
       <span role="status">{feedback}</span>
@@ -159,6 +161,22 @@ export function TradeSetup({ monitor }) {
 }
 
 export function SetupHistory() {
+  const [provider, setProvider] = useState(() => {
+    const requested = new URLSearchParams(window.location.search).get('provider');
+    return PROVIDERS.includes(requested) ? requested : 'gemini';
+  });
+  return <section className="panel manual-setup">
+    <label>Setup provider <select value={provider} onChange={event => {
+      const current = new URL(window.location.href);
+      current.searchParams.set('provider', event.target.value);
+      window.history.replaceState(null, '', current);
+      setProvider(event.target.value);
+    }}>{PROVIDERS.map(key => <option key={key} value={key}>{LABELS[key]}</option>)}</select></label>
+    <ProviderHistory key={provider} provider={provider}/>
+  </section>;
+}
+
+function ProviderHistory({ provider }) {
   const [rows, setRows] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [error, setError] = useState(false);
@@ -166,7 +184,7 @@ export function SetupHistory() {
   async function load(before, signal) {
     setLoading(true);
     try {
-      const response = await fetch('/api/manual-setup/history' + (before ? `?before=${before}` : ''), { signal });
+      const response = await fetch(`/api/manual-setup/history?provider=${provider}` + (before ? `&before=${before}` : ''), { signal });
       if (!response.ok) throw new Error();
       const page = await response.json();
       setRows(previous => before ? [...previous, ...page.setups] : page.setups);
@@ -181,7 +199,7 @@ export function SetupHistory() {
     load(null, controller.signal);
     return () => controller.abort();
   }, []);
-  return <section className="panel manual-setup">
+  return <>
     <p>Hypothetical observations from sampled broker quotes. No execution or fill is inferred.</p>
     {error && <p role="alert">Setup history is unavailable. <button onClick={() => load(cursor)}>Retry</button></p>}
     {!rows.length && !error && <p>{loading ? 'Loading setup history…' : 'No setups recorded.'}</p>}
@@ -204,5 +222,5 @@ export function SetupHistory() {
         <li key={index}>{date(event.at)} · {event.label} {event.reason && `· ${event.reason}`}</li>)}</ol>
     </details>)}
     {cursor && <button disabled={loading} onClick={() => load(cursor)}>Load older setups</button>}
-  </section>;
+  </>;
 }
