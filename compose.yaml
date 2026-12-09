@@ -67,6 +67,28 @@ services:
       interval: 20s
       timeout: 5s
       retries: 5
+  manual-setup-worker:
+    <<: *common
+    command: ["python", "-m", "backend.manual_setup"]
+    environment:
+      HOME: /tmp
+      DJANGO_SETTINGS_MODULE: backend.settings
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      MANUAL_SETUP_RETEST_ATR: "${MANUAL_SETUP_RETEST_ATR:-0.20}"
+      MANUAL_SETUP_ENTRY_ATR: "${MANUAL_SETUP_ENTRY_ATR:-0.30}"
+      MANUAL_SETUP_STOP_ATR: "${MANUAL_SETUP_STOP_ATR:-0.15}"
+      MANUAL_SETUP_MAX_SPREAD_ATR: "${MANUAL_SETUP_MAX_SPREAD_ATR:-0.15}"
+      MANUAL_SETUP_MIN_RR: "${MANUAL_SETUP_MIN_RR:-1.5}"
+      MANUAL_SETUP_TTL_SECONDS: "${MANUAL_SETUP_TTL_SECONDS:-5400}"
+      MANUAL_SETUP_EXTRA_COST: "${MANUAL_SETUP_EXTRA_COST:-}"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
   sentiment-worker:
     <<: *common
     profiles: ["sentiment-auto"]

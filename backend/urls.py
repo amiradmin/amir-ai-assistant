@@ -47,3 +47,9 @@ urlpatterns += [path("groq/skills",skills,{"provider":"groq"}),path("groq/skills
 urlpatterns += [path("sentiment/openrouter", sentiment, {"provider":"openrouter"}),path("openrouter/skills",skills,{"provider":"openrouter"}),path("openrouter/skills/history",skill_history,{"provider":"openrouter"})]
 
 urlpatterns += [path("sentiment/cloudflare", sentiment, {"provider":"cloudflare"}),path("cloudflare/skills",skills,{"provider":"cloudflare"}),path("cloudflare/skills/history",skill_history,{"provider":"cloudflare"})]
+
+from . import manual_setup
+urlpatterns += [
+    path("manual-setup", manual_setup.current),
+    path("manual-setup/history", manual_setup.history),
+]

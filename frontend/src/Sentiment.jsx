@@ -1,3 +1,4 @@
+import { TradeSetup } from './ManualSetup';
 import {FRAMES, LABELS, PROVIDERS, consensus, direction} from './consensus.js';
 import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
@@ -5,7 +6,7 @@ import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
 const FRAME_MINUTES=FRAMES;
 
-function ProviderSetup({name, report, action, reason, assessments, excluded, unavailable}){
+function ProviderSetup({name, report, action, reason, assessments, excluded, unavailable, showLevel}){
  const phase=report?.analysis?.market_regime;
  const m15=report?.evidence?.technical?.M15;
  const level=action==='BUY'?m15?.prior_20_high:m15?.prior_20_low;
@@ -17,12 +18,12 @@ function ProviderSetup({name, report, action, reason, assessments, excluded, una
  return <dl>
   <dt><strong>Market phase</strong></dt>
   <dd>{typeof phase==='string'&&phase.trim()?<>{phase} <small>{qualifier}</small></>:'Run Analyze Timeframes to get the '+name+' market-phase assessment.'}</dd>
-  <dt><strong>{hasLevel?'Conditional entry level · '+price:'Entry level · —'}</strong></dt>
-  <dd>{hasLevel?<>Watch for an M15 close {side} {price}, then a retest of that level and another close {side} it. The level is the {action==='BUY'?'high':'low'} of the 20 M15 candles preceding the report’s latest candle.{Number.isFinite(evidenceTime)&&<small>Evidence as of {new Date(evidenceTime).toLocaleString()}</small>}</>:action==='WAIT'?reason:'The report has no eligible M15 level. Run Analyze Timeframes to update it.'}</dd>
+  {showLevel && <><dt><strong>{hasLevel?'Conditional entry level · '+price:'Entry level · —'}</strong></dt>
+  <dd>{hasLevel?<>Watch for an M15 close {side} {price}, then a retest of that level and another close {side} it. The level is the {action==='BUY'?'high':'low'} of the 20 M15 candles preceding the report’s latest candle.{Number.isFinite(evidenceTime)&&<small>Evidence as of {new Date(evidenceTime).toLocaleString()}</small>}</>:action==='WAIT'?reason:'The report has no eligible M15 level. Run Analyze Timeframes to update it.'}</dd></>}
  </dl>;
 }
 
-function ProviderTradeBias({provider, report, now, unavailable}){
+function ProviderTradeBias({provider, report, now, unavailable, showLevel}){
  const name=LABELS[provider];
  const saved={[provider]:{skills:{data:report}}};
  const frames=['M15','H1'];
@@ -45,7 +46,7 @@ function ProviderTradeBias({provider, report, now, unavailable}){
   <strong>{name} trade bias · {action}</strong>
   <p>{reason}</p>
   <small>BUY requires both scores above +20. SELL requires both below −20.</small>
-  <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable}/>
+  <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable} showLevel={showLevel}/>
  </div>;
 }
 function TimeframeGauge({tf,assessment,now}){
@@ -69,7 +70,7 @@ function TimeframeGauge({tf,assessment,now}){
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
  </article>;
 }
-function ProviderTimeframes({provider,now}){
+function ProviderTimeframes({provider,now,monitor}){
  const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
  const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null);
  const endpoint='/api/'+provider+'/skills',name=LABELS[provider];
@@ -108,11 +109,12 @@ function ProviderTimeframes({provider,now}){
  {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
  {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
- <ProviderTradeBias provider={provider} report={report} now={now} unavailable={busy||!!error||refreshError||report?.configured===false}/>
+ <ProviderTradeBias provider={provider} report={report} now={now} showLevel={provider!=='gemini' || !monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
+ {provider === 'gemini' && monitor && <TradeSetup monitor={monitor}/>}
  <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
-function SentimentPanel({provider,signalsPage}){
+function SentimentPanel({provider,signalsPage,monitor}){
  const name=LABELS[provider];
  const gradient=useId();
  const detailsId=useId();
@@ -155,15 +157,15 @@ function SentimentPanel({provider,signalsPage}){
  </div></div>
  </>;
  return <section className="panel sentiment" id={signalsPage?'signals-'+provider:undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>{name} <small>Market sentiment</small></h2><small>Gold / US Dollar</small></div></div>
- {signalsPage?<ProviderTimeframes provider={provider} now={now}/>:null}
+ {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor}/>:null}
  {signalsPage?<details className="signals-disclosure">
   <summary>Headline analysis{Number.isFinite(score)?' · Score '+score:''}</summary>
   {headlineAnalysis}
  </details>:headlineAnalysis}
- {!signalsPage&&<ProviderTimeframes provider={provider} now={now}/>}
+ {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor}/>}
  </section>;
 }
 
-export default function Sentiment({signalsPage=false}){
- return <><ConsensusPanel signalsPage={signalsPage}/>{PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage}/>)}</>;
+export default function Sentiment({signalsPage=false,monitor}){
+ return <><ConsensusPanel signalsPage={signalsPage}/>{PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage} monitor={monitor}/>)}</>;
 }

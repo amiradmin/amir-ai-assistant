@@ -1,0 +1,19 @@
+.manual-setup { margin: 18px 0; padding: 18px; border: 1px solid #354050; border-radius: 12px; background: #101318; }
+.manual-setup h3 { margin: 0; }
+.manual-status { border-radius: 6px; padding: 6px 10px; background: #282f38; }
+.manual-status.buy { color: #54e3aa; }
+.manual-status.sell { color: #ff8293; }
+.manual-status.waiting { color: #facc55; }
+.manual-status.blocked { color: #ffad68; }
+.manual-status.neutral { color: #c1c6cf; }
+.manual-action { color: #f2f5fa; font-weight: 650; }
+.manual-setup dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 12px; }
+.manual-setup dl div { background: #191e26; border-radius: 8px; padding: 10px; }
+.manual-setup dt { color: #a4b1c4; font-size: .82rem; }
+.manual-setup dd { margin: 6px 0 0; overflow-wrap: anywhere; }
+.manual-setup dd button { margin-left: 8px; padding: 3px 6px; }
+.manual-setup :is(details, ul, ol) { margin-top: 12px; }
+.manual-setup summary { cursor: pointer; }
+.manual-buttons, .manual-inputs, .manual-chart-key { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.manual-chart-key { margin: 8px 0; }
+.manual-chart-key span { border-left: 3px solid; padding-left: 8px; }
