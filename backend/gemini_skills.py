@@ -6,6 +6,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
+from . import h4_feed, recovery
 from assistant import cloudflare_client
 from assistant.openrouter_client import ResponseError
 from assistant.gemini.evidence import technical_evidence,fundamental_evidence,litefinance_session_gap
@@ -37,13 +38,30 @@ def skills(request,provider="gemini"):
             retry=max(0,math.ceil(INTERVAL-(now-attempt[0]).total_seconds())) if attempt else 0
             if request.method=="GET":
                 row=conn.execute(f"SELECT created_at,payload FROM {reports} ORDER BY created_at DESC LIMIT 1").fetchone()
-                return Response(dict(row[1],created_at=row[0].isoformat(),retry_after=retry,**meta) if row else {"reason":"NO_REPORT","retry_after":retry,**meta})
+                h4 = recovery.h4_status(conn, now, include_indicators=False)
+                if not row:
+                    return Response({"reason": "NO_REPORT", "retry_after": retry, "h4_feed": h4, **meta})
+                report = row[1]
+                saved = report.get("timeframes", {}).get("H4", {})
+                source = report.get("evidence", {}).get("technical", {}).get("H4", {})
+                if (source.get("continuity_policy") != h4_feed.POLICY or h4.get("stale", True)
+                        or saved.get("as_of") != h4.get("as_of")):
+                    report.setdefault("timeframes", {})["H4"] = {
+                        "score": None, "stale": True, "provisional": False,
+                        "reason": h4.get("reason") or "Run timeframe analysis for the latest verified H4 candle.",
+                        "as_of": h4.get("as_of"), "evidence_status": h4["status"],
+                    }
+                return Response(dict(report, created_at=row[0].isoformat(), retry_after=retry, h4_feed=h4, **meta))
             if retry:return Response({"reason":"COOLDOWN","retry_after":retry,**meta},status=429)
             news=conn.execute(f"SELECT created_at,payload FROM {news_table} ORDER BY created_at DESC LIMIT 1").fetchone()
             fundamental={"status":"NO_NEWS"}
             if news:
                 fundamental=fundamental_evidence(news[1],news[0],now)
-            evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:technical_evidence(fetch_bars(conn,"XAUUSD_l",tf,500),m,now,litefinance_session_gap if tf in ("M15","H1") else None) for tf,m in (("M15",15),("H1",60),("H4",240))}}
+            technical = {tf: technical_evidence(fetch_bars(conn, "XAUUSD_l", tf, 500), minutes,
+                                                now, litefinance_session_gap)
+                         for tf, minutes in (("M15", 15), ("H1", 60))}
+            technical["H4"] = recovery.h4_status(conn, now)
+            evidence = {"symbol": "XAUUSD_l", "fundamental": fundamental, "technical": technical}
             conn.execute(f"INSERT INTO {attempts} VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             conn.commit()
             retry=INTERVAL

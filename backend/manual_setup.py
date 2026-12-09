@@ -18,6 +18,7 @@ from assistant.manual_setup import (
     observe, transition, valid_price,
 )
 from assistant.timescale_store import connection, fetch_bars
+from .h4_feed import POLICY as H4_POLICY
 
 LOG = logging.getLogger(__name__)
 PROVIDERS = {"gemini": "Gemini", "groq": "Groq", "cloudflare": "Cloudflare"}
@@ -120,7 +121,9 @@ def score_bias(scores):
 
 def h4_is_available(payload):
     h4 = payload.get("timeframes", {}).get("H4", {})
-    return type(h4.get("score")) is int and h4.get("stale") is False and h4.get("provisional") is False
+    evidence = payload.get("evidence", {}).get("technical", {}).get("H4", {})
+    return (evidence.get("continuity_policy") == H4_POLICY and type(h4.get("score")) is int
+            and h4.get("stale") is False and h4.get("provisional") is False)
 
 
 def cycle(conn, policy, now):

@@ -122,6 +122,9 @@ function Recovery({recovery}) {
       <span className={recovery.ready ? 'green' : 'intel-warn'}>
         {recoveryLabels[recovery.state] ?? label(recovery.state)}</span></div>
     {recovery.blocking_reason && <p role="status">Analysis blocked · {label(recovery.blocking_reason)}</p>}
+    {recovery.h4_analysis && <p role="status">H4 for AI reports · {recovery.h4_analysis.reason ??
+      (recovery.h4_analysis.stale ? 'Latest verified candle is stale' :
+        `${recovery.h4_analysis.contiguous_bars} verified broker candles available`)}</p>}
     <dl className="health-times">
       <div><dt>MT5 connection</dt><dd>{label(recovery.connection)}</dd></div>
       <div><dt>Last contact</dt><dd>{utc(recovery.last_contact)}</dd></div>

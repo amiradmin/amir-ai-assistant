@@ -34,3 +34,24 @@ done
 ```
 
 For missing recent bars, compare the same intervals with the MT5 chart history. Restarting the EA sends its available history again; bars absent from the broker history must be investigated at the data source. Generate fresh reports from at least two providers after verifying the stored bars. A weekend closure is a different case from a missing bar during an open session.
+
+## Automatic H4 recovery for AI reports
+
+The API reads H4 for Gemini, Groq and Cloudflare from validated, broker-native
+MT5 recovery candles in `recovery_native_bars`. The existing H4 chart and mixed
+historical `market_bars` series keep their current data. Every H4 analysis needs
+50 closed candles on the verified broker grid. Dated closures and full weekend
+slots outside the matching broker’s probed sessions may account for a gap.
+Conflicts and missing active candles block the report.
+
+Compose enables the H4 recovery scan with `AMIR_H4_AUTO_RECOVERY=1`. The existing
+Command EA requests native H4 pages for unscanned verified periods in the last
+21 days, including when its old H4 cursor ends at an unverified clock interval.
+The existing recovery protocol retries missing pages and checks native bars
+against complete verified M1 when available. It leaves disputed bars excluded
+and keeps the original stored series intact. With recovery enabled, the MT5
+terminal must be connected and running the existing recovery-capable Command EA.
+
+Data Health shows H4 analysis readiness and the specific reason if blocked.
+When the clean feed becomes ready, the next existing scheduled or manual
+timeframe analysis will use it. Recovery itself makes no AI calls.

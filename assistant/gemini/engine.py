@@ -64,6 +64,8 @@ def validate_timeframes(values,evidence):
         eligible=frame.get("status") in ("AVAILABLE","PROVISIONAL_GAPS_UNVERIFIED") and frame.get("as_of") and all(type(frame.get(k)) in (int,float) and math.isfinite(frame[k]) for k in ("close","ema10","ema20","ema50","rsi14","adx14","macd_histogram"))
         if eligible:
             explanation=reason
+        elif strict.get("status") == "H4_RECOVERY_PENDING":
+            explanation = strict.get("reason", "Waiting for verified native H4 history.")
         elif strict.get("status","NO_DATA")=="NO_DATA":
             explanation="No stored closed candles for this timeframe."
         elif strict.get("status")=="INSUFFICIENT_OR_UNCLOSED":

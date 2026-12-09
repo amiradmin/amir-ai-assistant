@@ -13,8 +13,8 @@ from assistant.data_repair.utc_normalizer import MINUTES
 from assistant.data_repair.validator import matches
 from assistant.system_heartbeat import snapshot as system_snapshot, boot_id
 from assistant.recovery import (
-    HEARTBEAT, NATIVE_SOURCE, PAGE_BARS, SETTLE, Page, bootstrap, compare_original,
-    coverage_with_ranges, floor_grid, next_page, normalize_page, offset_at, utc_end,
+    HEARTBEAT, NATIVE_SOURCE, PAGE_BARS, SETTLE, Page, bootstrap, ceil_grid, compare_original,
+    coverage_with_ranges, floor_grid, next_page, normalize_page, offset_at, utc_end, utc_start,
 )
 
 SCHEMA = """
@@ -117,7 +117,29 @@ def existing_page(tf, start, end, now, periods):
     return Page(tf, start, end, period)
 
 
-def take_request(conn, peer, now, periods):
+def h4_backfill(conn, now, periods):
+    """Scan covered broker clock spans independently of the legacy H4 cursor."""
+    earliest = now - timedelta(days=21)
+    scanned = list(conn.execute(
+        """SELECT start_open,end_open,offset_minutes FROM recovery_pages
+           WHERE timeframe='H4' AND end_open > %s ORDER BY start_open""", (earliest,)
+    ))
+    for period in periods:
+        start = ceil_grid(max(earliest, utc_start(period)), "H4", period)
+        end = floor_grid(min(now - SETTLE, utc_end(period)), "H4", period)
+        for previous in scanned:
+            if previous["offset_minutes"] != period.minutes or previous["end_open"] <= start:
+                continue
+            if previous["start_open"] > start:
+                end = min(end, previous["start_open"])
+                break
+            start = previous["end_open"]
+        if start < end:
+            return Page("H4", start, min(end, start + PAGE_BARS * timedelta(hours=4)), period)
+    return None
+
+
+def take_request(conn, peer, now, periods, repair_h4=False):
     if not peer["connected"]:
         return None
     if peer["pending_tf"]:
@@ -128,6 +150,8 @@ def take_request(conn, peer, now, periods):
     rows = cursors(conn)
     page = next((p for tf in MINUTES if tf in rows
                  and (p := next_page(tf, rows[tf]["next_open"], now, periods))), None)
+    if page is None and repair_h4:
+        page = h4_backfill(conn, now, periods)
     if page is None:
         for retry in conn.execute("""SELECT timeframe,start_open,end_open FROM recovery_pages
                    WHERE missing+unresolved>0 AND received_at < %s ORDER BY received_at LIMIT 50""",
@@ -240,9 +264,11 @@ def submit(conn, peer, data, now, periods, calendar):
          data["history_available"], Jsonb(ranges)),
     )
     conn.execute(
-        """UPDATE recovery_cursor SET next_open=greatest(next_open,%s),
-           last_verified_candle=greatest(last_verified_candle,%s) WHERE timeframe=%s""",
-        (end, last_verified, tf),
+        """INSERT INTO recovery_cursor(timeframe,next_open,last_verified_candle) VALUES(%s,%s,%s)
+           ON CONFLICT(timeframe) DO UPDATE SET
+             next_open=greatest(recovery_cursor.next_open,EXCLUDED.next_open),
+             last_verified_candle=greatest(recovery_cursor.last_verified_candle,EXCLUDED.last_verified_candle)""",
+        (tf, end, last_verified),
     )
     conn.execute("UPDATE recovery_peer SET pending_tf=NULL,pending_from=NULL,pending_to=NULL WHERE id=1")
     return "staged"
