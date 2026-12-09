@@ -1,0 +1,4 @@
+FROM tensorflow/tensorflow:2.16.1-gpu
+RUN python -m pip install --no-cache-dir numpy==1.26.4 pandas==2.2.3
+ENV TF_FORCE_GPU_ALLOW_GROWTH=true PYTHONDONTWRITEBYTECODE=1
+WORKDIR /research
