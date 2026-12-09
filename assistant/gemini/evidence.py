@@ -1,18 +1,50 @@
 """Gap-aware diagnostics; never silently bridge unverified closures."""
 import re
-from datetime import datetime,timezone
+from datetime import datetime, timedelta, timezone
 from collections import Counter
+from zoneinfo import ZoneInfo
 from .engine import indicators
 
-def technical_evidence(bars,minutes,now):
-    strict=indicators(bars,minutes,now)
+BROKER_TIME = ZoneInfo("Europe/Helsinki")
+NEW_YORK_TIME = ZoneInfo("America/New_York")
+
+def litefinance_session_gap(previous, following, minutes):
+    """Recognize M15/H1 buckets outside the published LiteFinance sessions."""
+    step = minutes * 60
+    if minutes not in (15, 60) or following - previous <= step or (following - previous) % step:
+        return False
+    first = datetime.fromtimestamp(previous, BROKER_TIME)
+    last = datetime.fromtimestamp(following, BROKER_TIME)
+    if first.minute % minutes or first.second or last.minute % minutes or last.second:
+        return False
+    # LiteFinance XAUUSD sessions (server time): Monday 01:06, Tue–Fri
+    # 01:02, close 23:59. https://my.litefinance.org/trading/info?symbol=XAUUSD
+    for timestamp in range(previous + step, following, step):
+        bar = datetime.fromtimestamp(timestamp, BROKER_TIME)
+        if bar.weekday() >= 5:
+            continue
+        minute = bar.hour * 60 + bar.minute
+        session_open = 66 if bar.weekday() == 0 else 62
+        if minute < 1439 and minute + minutes > session_open:
+            return False
+        # The broker can shift sessions earlier when US and European DST
+        # differ. In those weeks treat either schedule as potentially open.
+        if bar.dst() != bar.astimezone(NEW_YORK_TIME).dst() and minute + minutes > session_open - 60:
+            return False
+    return True
+
+
+def technical_evidence(bars,minutes,now,scheduled_gap=None):
+    strict=indicators(bars,minutes,now,scheduled_gap)
     gaps=Counter()
     for a,b in zip(bars,bars[1:]):
         delta=b["time"]-a["time"]
         if delta!=minutes*60:
             gaps[str(delta)]+=1
     strict["gap_counts_seconds"]=dict(gaps)
-    strict["continuity_policy"]="STRICT_UNTIL_BROKER_CALENDAR_VERIFIED"
+    strict["continuity_policy"] = (
+        "LITEFINANCE_XAUUSD_PUBLISHED_SESSION" if scheduled_gap else "STRICT_CONTIGUOUS"
+    )
     # Separate observed-bar research view, not a continuity assertion.
     if len(bars)>=50 and strict.get("status")=="INSUFFICIENT_OR_UNCLOSED" and bars[-1]["time"]+minutes*60<=now.timestamp():
         if all(b["time"]>a["time"] and (b["time"]-a["time"])%(minutes*60)==0 for a,b in zip(bars,bars[1:])):

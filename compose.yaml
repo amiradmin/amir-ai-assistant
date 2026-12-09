@@ -74,6 +74,8 @@ services:
     environment:
       HOME: /tmp
       MARKET_API: http://market-api:8030
+      AI_TECHNICAL_REFRESH_SECONDS: "${AI_TECHNICAL_REFRESH_SECONDS:-1200}"
+      AI_HEADLINE_REFRESH_SECONDS: "${AI_HEADLINE_REFRESH_SECONDS:-5400}"
     depends_on:
       market-api:
         condition: service_healthy

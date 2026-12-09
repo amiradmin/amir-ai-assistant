@@ -8,7 +8,7 @@ from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
 from assistant import cloudflare_client
 from assistant.openrouter_client import ResponseError
-from assistant.gemini.evidence import technical_evidence,fundamental_evidence
+from assistant.gemini.evidence import technical_evidence,fundamental_evidence,litefinance_session_gap
 
 PROVIDERS={
     "gemini":("gemini_skill_reports","gemini_skill_attempt","sentiment_history",847124,"GEMINI_API_KEY"),
@@ -43,7 +43,7 @@ def skills(request,provider="gemini"):
             fundamental={"status":"NO_NEWS"}
             if news:
                 fundamental=fundamental_evidence(news[1],news[0],now)
-            evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:technical_evidence(fetch_bars(conn,"XAUUSD_l",tf,500),m,now) for tf,m in (("M15",15),("H1",60),("H4",240))}}
+            evidence={"symbol":"XAUUSD_l","fundamental":fundamental,"technical":{tf:technical_evidence(fetch_bars(conn,"XAUUSD_l",tf,500),m,now,litefinance_session_gap if tf in ("M15","H1") else None) for tf,m in (("M15",15),("H1",60),("H4",240))}}
             conn.execute(f"INSERT INTO {attempts} VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             conn.commit()
             retry=INTERVAL

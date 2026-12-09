@@ -5,13 +5,17 @@ from urllib.request import Request,urlopen
 import pandas as pd
 
 SKILLS=("fundamental","technical","market_regime")
-def indicators(bars,minutes,now):
+def indicators(bars,minutes,now,scheduled_gap=None):
     if not bars:return {"status":"NO_DATA"}
     end=bars[-1]["time"]+minutes*60
     age=now.timestamp()-end
     tail=[bars[-1]]
     for b in reversed(bars[:-1]):
-        if tail[-1]["time"]-b["time"]!=minutes*60:break
+        next_open = tail[-1]["time"]
+        if next_open - b["time"] != minutes * 60 and not (
+            scheduled_gap and scheduled_gap(b["time"], next_open, minutes)
+        ):
+            break
         tail.append(b)
     result={"as_of":datetime.fromtimestamp(end,timezone.utc).isoformat(),"age_seconds":age,
             "stale":age>minutes*120 or age<0,"contiguous_bars":len(tail),"source":bars[-1]["source"]}

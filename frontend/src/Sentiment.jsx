@@ -1,9 +1,53 @@
-import {LABELS,PROVIDERS} from './consensus.js';
+import {FRAMES, LABELS, PROVIDERS, consensus, direction} from './consensus.js';
 import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
-const FRAME_MINUTES={M15:15,H1:60,H4:240};
+const FRAME_MINUTES=FRAMES;
+
+function ProviderSetup({name, report, action, reason, assessments, excluded, unavailable}){
+ const phase=report?.analysis?.market_regime;
+ const m15=report?.evidence?.technical?.M15;
+ const level=action==='BUY'?m15?.prior_20_high:m15?.prior_20_low;
+ const hasLevel=action!=='WAIT'&&m15?.status==='AVAILABLE'&&Number.isFinite(level)&&level>0;
+ const qualifier=unavailable?'Current report unavailable':excluded.length?'Limited evidence · '+excluded.join(', '):'Saved Gemini assessment';
+ const evidenceTime=Date.parse(assessments[0].stamp);
+ const price=hasLevel?new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:8}).format(level):null;
+ const side=action==='BUY'?'above':'below';
+ return <dl>
+  <dt><strong>Market phase</strong></dt>
+  <dd>{typeof phase==='string'&&phase.trim()?<>{phase} <small>{qualifier}</small></>:'Run Analyze Timeframes to get the '+name+' market-phase assessment.'}</dd>
+  <dt><strong>{hasLevel?'Conditional entry level · '+price:'Entry level · —'}</strong></dt>
+  <dd>{hasLevel?<>Watch for an M15 close {side} {price}, then a retest of that level and another close {side} it. The level is the {action==='BUY'?'high':'low'} of the 20 M15 candles preceding the report’s latest candle.{Number.isFinite(evidenceTime)&&<small>Evidence as of {new Date(evidenceTime).toLocaleString()}</small>}</>:action==='WAIT'?reason:'The report has no eligible M15 level. Run Analyze Timeframes to update it.'}</dd>
+ </dl>;
+}
+
+function ProviderTradeBias({provider, report, now, unavailable}){
+ const name=LABELS[provider];
+ const saved={[provider]:{skills:{data:report}}};
+ const frames=['M15','H1'];
+ const assessments=frames.map(frame=>consensus(saved,frame,now).rows.find(row=>row.provider===provider));
+ const excluded=assessments.flatMap((row,index)=>row.status==='Included'?[]:[frames[index]+' '+row.status.toLowerCase()]);
+ let action='WAIT';
+ let reason='M15 and H1 need to agree on a direction.';
+ if(unavailable){
+  reason='A current '+name+' report is unavailable.';
+ }else if(excluded.length){
+  reason=excluded.join(', ')+'.';
+ }else{
+  const [m15,h1]=assessments.map(row=>direction(row.score));
+  if(m15===h1&&m15!=='Neutral'){
+   action=m15==='Bullish'?'BUY':'SELL';
+   reason='M15 and H1 both show '+m15.toLowerCase()+' alignment.';
+  }
+ }
+ return <div className="sentiment-frame" aria-live="polite">
+  <strong>{name} trade bias · {action}</strong>
+  <p>{reason}</p>
+  <small>BUY requires both scores above +20. SELL requires both below −20.</small>
+  <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable}/>
+ </div>;
+}
 function TimeframeGauge({tf,assessment,now}){
  const gradient=useId();
  const score=assessment?.score;
@@ -60,10 +104,11 @@ function ProviderTimeframes({provider,now}){
  const countdown=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
  return <section className="sentiment-timeframes"><div className="heading"><h2>Technical alignment by timeframe</h2><button className="gemini" disabled={!ready||busy||remaining>0||report?.configured===false} onClick={()=>load(true)}>{busy?'Analyzing…':'Analyze Timeframes · '+name}</button></div>
  <small>Independent AI assessment of stored closed candles · descriptive scores, not probabilities or trade signals.</small>
- <div className="sentiment-schedule"><div><small>Analysis mode</small><b>Manual only</b></div><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div>
+ <div className="sentiment-schedule"><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div>
  {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
  {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
+ <ProviderTradeBias provider={provider} report={report} now={now} unavailable={busy||!!error||refreshError||report?.configured===false}/>
  <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
@@ -93,7 +138,7 @@ function SentimentPanel({provider,signalsPage}){
  const score=data?.score,angle=Math.PI+(score+100)*Math.PI/200,total=data?.headlines?.length||0;
  const headlineAnalysis = <>
  <div className="heading"><h3>Headline sentiment</h3><button className="gemini" disabled={!timing||running||remaining>0||timing?.configured===false} onClick={()=>load(true)}>{running?'Analyzing…':'↻ Analyze with '+name}</button></div>
- <div className="sentiment-schedule"><div><small>Automatic analysis</small><b>{timing?.auto_enabled?'Every 5 minutes':timing?'Disabled':'Connecting…'}</b></div><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div></div><details className="signals-disclosure"><summary>Provider details <span>· {status}</span></summary><div className="sentiment-schedule"><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div></details>
+ <div className="sentiment-schedule"><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div></div><details className="signals-disclosure"><summary>Provider details <span>· {status}</span></summary><div className="sentiment-schedule"><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div></details>
  {running&&<div className="sentiment-progress" role="status"><b>{name} analysis in progress</b><progress aria-label="Analysis progress"/><small>Fetching headlines, analyzing and validating response. Temporary provider 503 errors may be retried.</small></div>}
  {(error||health?.message)&&<div className="sentiment-error" role="status">{error||health.message}{data&&<small>Showing the last successful analysis.</small>}</div>}
  <div className="sentiment-body"><svg viewBox="0 0 300 180" aria-label="Sentiment gauge"><defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M 40 130 A 110 110 0 0 1 260 130" fill="none" stroke={`url(#${gradient})`} strokeWidth="17" strokeLinecap="round"/>{Number.isFinite(score)&&<><line x1="150" y1="130" x2={150+98*Math.cos(angle)} y2={130+98*Math.sin(angle)} stroke="white" strokeWidth="3"/><circle cx="150" cy="130" r="6" fill="#8b7aff"/></>}<text x="150" y="115" fill="white" textAnchor="middle" fontSize="24">{score??'—'}</text><text x="150" y="153" fill="#aaa" textAnchor="middle" fontSize="11">SCORE −100 TO +100</text><text x="40" y="172" fill="#e45560" fontSize="11">Bearish</text><text x="260" y="172" fill="#10b981" fontSize="11" textAnchor="end">Bullish</text></svg><div><small>AI SYNTHESIS · {total} HEADLINES</small><h2>{data?(score>20?'BULLISH':score< -20?'BEARISH':'NEUTRAL / BALANCED'):'NOT ANALYZED'}</h2><div className="sentiment-labels">{['bullish','neutral','bearish'].map(k=><span key={k}>{k} {total?Math.round(data.counts[k]/total*100)+'%':'—'}</span>)}</div><div className="sentiment-bar">{total>0&&['bullish','neutral','bearish'].map((k,i)=><div key={k} style={{width:100*data.counts[k]/total+'%',background:['#10b981','#888','#ef476f'][i]}}/>)}</div><p>{data?.summary||'Run analysis to assess recent headlines. No fabricated sentiment.'}</p><small>{data?.created_at?new Date(data.created_at).toLocaleString()+(data.stale?' · STALE':''):'5-minute request cooldown'} · {data?.model||'No model result yet'} · Headline research only</small></div></div>

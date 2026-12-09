@@ -9,9 +9,9 @@ Copy mt5/AmirDataCollectorEA.mq5 into MT5 MQL5/Experts, compile in MetaEditor, a
 
 ## Technical timeframe availability
 
-The collector exports closed M1, M5, M15, H1, and H4 candles (EA v1.02). After compiling and attaching a new version, it attempts to upload up to `HistoryBars` closed bars for each timeframe. Confirm WebRequest is allowed, the collector token matches the server, the configured broker UTC offset is correct for the requested period, and `AMIR_UTC_COLLECTOR_ENABLED=1` is active in the API container. Do not copy a fixed current offset over history spanning a DST change without verifying timestamps.
+The collector exports closed M1, M5, M15, H1, and H4 candles. EA v1.03 uses LiteFinance's published seasonal offset per candle when `ServerUtcOffsetMinutes=0`. It uses UTC+2 in winter and UTC+3 in summer, with changes on the last Sundays of March and October. Existing EA instances may retain their fixed setting when upgraded. Select 0 after loading the new version and use this mode only on the matching LiteFinance server. Reattaching the collector attempts to resend its available history. Verify WebRequest, the collector token, and `AMIR_UTC_COLLECTOR_ENABLED=1` on the API.
 
-The AI technical engine requires 50 consecutive closed candles *per timeframe*. A score derived by compressing observed gaps is marked provisional and excluded from consensus. In particular, H4 spans market closures before it can accumulate 50 uninterrupted bars; H4 may remain provisional until the broker trading calendar is verified and the continuity rule can account for documented closures. Never insert synthetic candles or change the strict rule simply to make the gauge show a score.
+M15 and H1 need 50 consecutive trading candles. The engine allows empty candle slots that fall entirely outside LiteFinance's published XAUUSD schedule, including weekends. During US and European DST mismatch weeks it treats slots covered by either the standard or one-hour-earlier schedule as potentially open. Missing open-session candles and unscheduled or holiday gaps can still make reports provisional. H4 retains strict continuity. The calendar rule does not write or generate any candles.
 
 Inspect the saved report (the refresh button does not generate a new report):
 

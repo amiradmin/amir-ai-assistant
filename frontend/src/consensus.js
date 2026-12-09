@@ -1,5 +1,5 @@
-export const PROVIDERS=['gemini','groq','openrouter','cloudflare'];
-export const LABELS={gemini:'Gemini',groq:'Groq',openrouter:'OpenRouter',cloudflare:'Cloudflare'};
+export const PROVIDERS=['gemini','groq','cloudflare'];
+export const LABELS={gemini:'Gemini',groq:'Groq',cloudflare:'Cloudflare'};
 export const FRAMES={M15:15,H1:60,H4:240};
 const validScore=v=>Number.isInteger(v)&&v>=-100&&v<=100;
 const fresh=(stamp,now,max)=>Number.isFinite(Date.parse(stamp))&&now>=Date.parse(stamp)&&now-Date.parse(stamp)<=max;
