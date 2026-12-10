@@ -7,6 +7,9 @@ urlpatterns = [path("bars",views.ingest),path("market",views.market),path("healt
 from .telemetry import telemetry,account
 urlpatterns += [path("ea/telemetry",telemetry),path("account",account)]
 
+from .gauge_performance import performance
+urlpatterns += [path("gauge-performance", performance)]
+
 from .gemini_skills import skills
 urlpatterns += [path("gemini/skills",skills)]
 

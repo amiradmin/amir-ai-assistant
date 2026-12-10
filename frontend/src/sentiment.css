@@ -32,3 +32,8 @@
 .signals-disclosure summary span{color:#a7b6cb}
 .signals-disclosure .cards,.signals-disclosure .sentiment-schedule{margin-top:8px}
 [id^="signals-"],#trading-signals{scroll-margin-top:16px}
+
+.gauge-performance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.gauge-performance>div{display:grid;align-content:start;gap:4px;background:#171b22;border-radius:6px;padding:8px}
+.gauge-performance dt{color:#a4b1c4;font-size:.78rem}
+.gauge-performance dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}

@@ -1,0 +1,168 @@
+"""Historical performance of saved XAUUSD provider and consensus gauges."""
+from datetime import datetime, timedelta, timezone
+from math import ceil, floor
+import logging
+
+from django.core.cache import cache
+from psycopg import Error
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+from assistant.timescale_store import connection
+from .h4_feed import POLICY as H4_POLICY
+
+PROVIDERS = ("gemini", "groq", "cloudflare")
+HORIZONS = {"Fundamental": 60, "M15": 15, "H1": 60, "H4": 240}
+BUCKETS = ("bearish", "neutral", "bullish")
+CANDLE_SECONDS = 900
+LOOKBACK_DAYS = 90
+MIN_SAMPLES = 30
+LOG = logging.getLogger(__name__)
+
+
+def stamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        return dt.timestamp() if dt.tzinfo else None
+    except ValueError:
+        return None
+
+
+def fresh(at, now, max_age):
+    return at is not None and 0 <= now - at <= max_age
+
+
+def bucket(score):
+    return "bullish" if score > 20 else "bearish" if score < -20 else "neutral"
+
+
+def historical_score(saved, frame, now, minimum_providers=2):
+    eligible = []
+    for created, report in saved.values():
+        if frame == "Fundamental":
+            if not fresh(created, now, 7200):
+                continue
+            headlines = report.get("headlines")
+            if not isinstance(headlines, list) or not headlines or not all(
+                isinstance(item, dict) and fresh(stamp(item.get("published")), now, 86400)
+                for item in headlines
+            ):
+                continue
+            assessment, as_of = report, created
+        else:
+            if frame == "H4" and report.get("h4_policy") != H4_POLICY:
+                continue
+            assessment = (report.get("timeframes") or {}).get(frame)
+            if not isinstance(assessment, dict) or assessment.get("provisional"):
+                continue
+            as_of = stamp(assessment.get("as_of"))
+            if not fresh(as_of, now, HORIZONS[frame] * 120):
+                continue
+        score = assessment.get("score")
+        if type(score) is int and -100 <= score <= 100 and not assessment.get("stale"):
+            eligible.append((as_of, score))
+    if eligible and frame != "Fundamental":
+        latest = max(as_of for as_of, _ in eligible)
+        eligible = [(at, score) for at, score in eligible if at == latest]
+    if len(eligible) < minimum_providers:
+        return None
+    # Match JavaScript Math.round, including negative half scores.
+    return floor(sum(score for _, score in eligible) / len(eligible) + 0.5)
+
+
+def observations(reports, candles, horizons, now, minimum_providers=2):
+    saved = {}
+    next_window = dict.fromkeys(horizons, 0)
+    samples = {frame: [] for frame in horizons}
+    for created, provider, report in reports:
+        if created > now:
+            break
+        saved[provider] = created, report
+        start = ceil(created / CANDLE_SECONDS) * CANDLE_SECONDS
+        for frame in horizons:
+            end = start + HORIZONS[frame] * 60
+            if start < next_window[frame] or end > now:
+                continue
+            score = historical_score(saved, frame, created, minimum_providers)
+            if score is None:
+                continue
+            opens = range(start, end, CANDLE_SECONDS)
+            if not all(at in candles for at in opens):
+                continue
+            entry, exit_ = candles[start][0], candles[end - CANDLE_SECONDS][1]
+            samples[frame].append((bucket(score), (exit_ > entry) - (exit_ < entry)))
+            next_window[frame] = end
+    return samples
+
+
+def summarize(samples):
+    split = len(samples) * 7 // 10
+    calibration, holdout = samples[:split], samples[split:]
+    probabilities = {}
+    for category in BUCKETS:
+        outcomes = [move for label, move in calibration if label == category]
+        probabilities[category] = {
+            "samples": len(outcomes),
+            "up": 100 * outcomes.count(1) / len(outcomes) if len(outcomes) >= MIN_SAMPLES else None,
+        }
+    calls = [(label, move) for label, move in holdout if label != "neutral"]
+    correct = sum(move == (1 if label == "bullish" else -1) for label, move in calls)
+    return {
+        "probabilities": probabilities,
+        "accuracy": 100 * correct / len(calls) if len(calls) >= MIN_SAMPLES else None,
+        "accuracy_samples": len(calls),
+        "observations": len(samples),
+    }
+
+
+def calculate(conn, now):
+    since = now - timedelta(days=LOOKBACK_DAYS)
+    reports = {"fundamental": [], "technical": []}
+    for provider in PROVIDERS:
+        sentiment_table = "sentiment_history" if provider == "gemini" else f"{provider}_sentiment_history"
+        for key, table in (("fundamental", sentiment_table), ("technical", f"{provider}_skill_reports")):
+            fields = (
+                "jsonb_build_object('score',payload->'score','headlines',payload->'headlines')"
+                if key == "fundamental" else
+                "jsonb_build_object('timeframes',payload->'timeframes',"
+                "'h4_policy',payload#>'{evidence,technical,H4,continuity_policy}')"
+            )
+            rows = conn.execute(f"SELECT created_at,{fields} FROM {table} WHERE created_at BETWEEN %s AND %s",
+                                (since, now))
+            reports[key].extend((at.timestamp(), provider, report) for at, report in rows)
+    candles = {
+        int(at.timestamp()): (opening, close)
+        for at, opening, close in conn.execute(
+            """SELECT time,open,close FROM market_bars
+               WHERE symbol='XAUUSD_l' AND timeframe='M15' AND source='ea_utc' AND time BETWEEN %s AND %s""",
+            (since, now),
+        )
+    }
+    frames = {}
+    providers = {provider: {} for provider in PROVIDERS}
+    for key, horizons in (("fundamental", ("Fundamental",)), ("technical", ("M15", "H1", "H4"))):
+        saved = sorted(reports[key], key=lambda record: (record[0], record[1]))
+        data = observations(saved, candles, horizons, now.timestamp())
+        frames.update({frame: summarize(samples) for frame, samples in data.items()})
+        for provider in PROVIDERS:
+            own_reports = [record for record in saved if record[1] == provider]
+            own_data = observations(own_reports, candles, horizons, now.timestamp(), minimum_providers=1)
+            providers[provider].update({frame: summarize(samples) for frame, samples in own_data.items()})
+    return {"frames": frames, "providers": providers,
+            "lookback_days": LOOKBACK_DAYS, "minimum_samples": MIN_SAMPLES}
+
+
+@api_view(["GET"])
+def performance(request):
+    try:
+        result = cache.get("gauge-performance-v2")
+        if result is None:
+            with connection() as conn:
+                result = calculate(conn, datetime.now(timezone.utc))
+            cache.set("gauge-performance-v2", result, 300)
+    except Error:
+        LOG.exception("Could not calculate gauge performance")
+        return Response({"detail": "Historical gauge performance is unavailable"}, status=503)
+    return Response(result)

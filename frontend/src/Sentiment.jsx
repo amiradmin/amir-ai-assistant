@@ -4,6 +4,7 @@ import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
+import {GaugePerformance,useGaugePerformance} from './GaugePerformance.jsx';
 const FRAME_MINUTES=FRAMES;
 
 function ProviderSetup({name, report, action, reason, assessments, excluded, unavailable, showLevel}){
@@ -49,7 +50,7 @@ function ProviderTradeBias({provider, report, now, unavailable, showLevel}){
   <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable} showLevel={showLevel}/>
  </div>;
 }
-function TimeframeGauge({tf,assessment,now}){
+function TimeframeGauge({tf,assessment,now,stats,statsError}){
  const gradient=useId();
  const score=assessment?.score;
  const valid=Number.isInteger(score)&&score>=-100&&score<=100;
@@ -66,7 +67,9 @@ function TimeframeGauge({tf,assessment,now}){
    <text x="110" y="92" fill="white" textAnchor="middle" fontSize="22">{valid?(score>0?'+'+score:score):'—'}</text>
    <text x="25" y="133" fill="#e45560" fontSize="10">Bearish</text><text x="195" y="133" fill="#10b981" fontSize="10" textAnchor="end">Bullish</text>
   </svg>
-  <strong>{label}</strong><p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
+  <strong>{label}</strong>
+  <GaugePerformance frame={tf} score={valid&&!stale&&!assessment.provisional?score:null} result={stats} error={statsError}/>
+  <p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
  </article>;
 }
@@ -80,7 +83,7 @@ function formatUpdateAge(timestamp, now) {
  const days = Math.floor(minutes / 1440);
  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
-function ProviderTimeframes({provider,now,monitor}){
+function ProviderTimeframes({provider,now,monitor,stats,statsError}){
  const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
  const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null);
  const endpoint='/api/'+provider+'/skills',name=LABELS[provider];
@@ -121,10 +124,10 @@ function ProviderTimeframes({provider,now,monitor}){
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
  <ProviderTradeBias provider={provider} report={report} now={now} showLevel={!monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
  {monitor && <TradeSetup monitor={monitor}/>}
- <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now}/>)}</div>
+ <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
-function SentimentPanel({provider,signalsPage,monitor}){
+function SentimentPanel({provider,signalsPage,monitor,stats,statsError}){
  const name=LABELS[provider];
  const gradient=useId();
  const detailsId=useId();
@@ -148,12 +151,21 @@ function SentimentPanel({provider,signalsPage,monitor}){
  const health=timing?.attempt_status, running=busy||(health?.state==='RUNNING'&&now+offset-Date.parse(health.attempted_at)<150000);
  const status=!timing?'Connecting':!timing.configured?'Not configured':running?'Analyzing':health?.state==='SUCCESS'?'Last request successful':health?.state==='FAILED'?(health.http_status===503&&health.stage==='ai'?'Provider unavailable':'Last request failed'):(health?.state==='INTERRUPTED'||health?.state==='RUNNING')?'Interrupted':'Not tested';
  const score=data?.score,angle=Math.PI+(score+100)*Math.PI/200,total=data?.headlines?.length||0;
+ const headlineNow = now + offset;
+ const headlineTime = Date.parse(data?.created_at);
+ const headlinesEligible = Number.isInteger(score) && score >= -100 && score <= 100
+  && !data.stale && headlineNow >= headlineTime && headlineNow - headlineTime <= 7200000
+  && total > 0 && data.headlines.every(headline => {
+   const age = headlineNow - Date.parse(headline.published);
+   return age >= 0 && age <= 86400000;
+  });
  const headlineAnalysis = <>
  <div className="heading"><h3>Headline sentiment</h3><button className="gemini" disabled={!timing||running||remaining>0||timing?.configured===false} onClick={()=>load(true)}>{running?'Analyzing…':'↻ Analyze with '+name}</button></div>
  <div className="sentiment-schedule"><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div><div><small>Last update</small><b>{formatUpdateAge(data?.created_at, now + offset)}</b></div></div><details className="signals-disclosure"><summary>Provider details <span>· {status}</span></summary><div className="sentiment-schedule"><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div></details>
  {running&&<div className="sentiment-progress" role="status"><b>{name} analysis in progress</b><progress aria-label="Analysis progress"/><small>Fetching headlines, analyzing and validating response. Temporary provider 503 errors may be retried.</small></div>}
  {(error||health?.message)&&<div className="sentiment-error" role="status">{error||health.message}{data&&<small>Showing the last successful analysis.</small>}</div>}
- <div className="sentiment-body"><svg viewBox="0 0 300 180" aria-label="Sentiment gauge"><defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M 40 130 A 110 110 0 0 1 260 130" fill="none" stroke={`url(#${gradient})`} strokeWidth="17" strokeLinecap="round"/>{Number.isFinite(score)&&<><line x1="150" y1="130" x2={150+98*Math.cos(angle)} y2={130+98*Math.sin(angle)} stroke="white" strokeWidth="3"/><circle cx="150" cy="130" r="6" fill="#8b7aff"/></>}<text x="150" y="115" fill="white" textAnchor="middle" fontSize="24">{score??'—'}</text><text x="150" y="153" fill="#aaa" textAnchor="middle" fontSize="11">SCORE −100 TO +100</text><text x="40" y="172" fill="#e45560" fontSize="11">Bearish</text><text x="260" y="172" fill="#10b981" fontSize="11" textAnchor="end">Bullish</text></svg><div><small>AI SYNTHESIS · {total} HEADLINES</small><h2>{data?(score>20?'BULLISH':score< -20?'BEARISH':'NEUTRAL / BALANCED'):'NOT ANALYZED'}</h2><div className="sentiment-labels">{['bullish','neutral','bearish'].map(k=><span key={k}>{k} {total?Math.round(data.counts[k]/total*100)+'%':'—'}</span>)}</div><div className="sentiment-bar">{total>0&&['bullish','neutral','bearish'].map((k,i)=><div key={k} style={{width:100*data.counts[k]/total+'%',background:['#10b981','#888','#ef476f'][i]}}/>)}</div><p>{data?.summary||'Run analysis to assess recent headlines. No fabricated sentiment.'}</p><small>{data?.created_at?new Date(data.created_at).toLocaleString()+(data.stale?' · STALE':''):'5-minute request cooldown'} · {data?.model||'No model result yet'} · Headline research only</small></div></div>
+ <div className="sentiment-body"><svg viewBox="0 0 300 180" aria-label="Sentiment gauge"><defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M 40 130 A 110 110 0 0 1 260 130" fill="none" stroke={`url(#${gradient})`} strokeWidth="17" strokeLinecap="round"/>{Number.isFinite(score)&&<><line x1="150" y1="130" x2={150+98*Math.cos(angle)} y2={130+98*Math.sin(angle)} stroke="white" strokeWidth="3"/><circle cx="150" cy="130" r="6" fill="#8b7aff"/></>}<text x="150" y="115" fill="white" textAnchor="middle" fontSize="24">{score??'—'}</text><text x="150" y="153" fill="#aaa" textAnchor="middle" fontSize="11">SCORE −100 TO +100</text><text x="40" y="172" fill="#e45560" fontSize="11">Bearish</text><text x="260" y="172" fill="#10b981" fontSize="11" textAnchor="end">Bullish</text></svg><div><small>AI SYNTHESIS · {total} HEADLINES</small><h2>{data?(score>20?'BULLISH':score< -20?'BEARISH':'NEUTRAL / BALANCED'):'NOT ANALYZED'}</h2><div className="sentiment-labels">{['bullish','neutral','bearish'].map(k=><span key={k}>{k} {total?Math.round(data.counts[k]/total*100)+'%':'—'}</span>)}</div><div className="sentiment-bar">{total>0&&['bullish','neutral','bearish'].map((k,i)=><div key={k} style={{width:100*data.counts[k]/total+'%',background:['#10b981','#888','#ef476f'][i]}}/>)}</div><GaugePerformance frame="Fundamental" score={headlinesEligible?score:null} result={stats?.Fundamental} error={statsError}/>
+ <p>{data?.summary||'Run analysis to assess recent headlines. No fabricated sentiment.'}</p><small>{data?.created_at?new Date(data.created_at).toLocaleString()+(data.stale?' · STALE':''):'5-minute request cooldown'} · {data?.model||'No model result yet'} · Headline research only</small></div></div>
 
  <div className="sentiment-details">
  <button type="button" className="sentiment-details-toggle" aria-expanded={expanded} aria-controls={detailsId} onClick={()=>setExpanded(v=>!v)}>
@@ -167,15 +179,18 @@ function SentimentPanel({provider,signalsPage,monitor}){
  </div></div>
  </>;
  return <section className="panel sentiment" id={signalsPage?'signals-'+provider:undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>{name} <small>Market sentiment</small></h2><small>Gold / US Dollar</small></div></div>
- {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor}/>:null}
+ {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError}/>:null}
  {signalsPage?<details className="signals-disclosure">
   <summary>Headline analysis{Number.isFinite(score)?' · Score '+score:''}</summary>
   {headlineAnalysis}
  </details>:headlineAnalysis}
- {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor}/>}
+ {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError}/>}
  </section>;
 }
 
 export default function Sentiment({signalsPage=false,monitors}){
- return <><ConsensusPanel signalsPage={signalsPage}/>{PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage} monitor={monitors?.[provider]}/>)}</>;
+ const {stats,statsError}=useGaugePerformance();
+ return <><ConsensusPanel signalsPage={signalsPage} stats={stats} statsError={statsError}/>
+  {PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage}
+   monitor={monitors?.[provider]} stats={stats?.providers?.[provider]} statsError={statsError}/>)}</>;
 }
