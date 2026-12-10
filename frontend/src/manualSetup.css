@@ -17,3 +17,5 @@
 .manual-buttons, .manual-inputs, .manual-chart-key { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .manual-chart-key { margin: 8px 0; }
 .manual-chart-key span { border-left: 3px solid; padding-left: 8px; }
+
+.fed-release a:any-link { color: #c5dcff; }

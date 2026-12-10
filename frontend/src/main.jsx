@@ -81,20 +81,9 @@ function App(){
  const fed = gemini.data?.fed;
  const fedAlerts = useFedAlert(fed);
  const [chartProvider, setChartProvider] = useState('gemini');
- const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState(''),[filter,setFilter]=useState('All');
+ const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState('');
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
- const [brain,setBrain]=useState(null); useEffect(()=>{if(page!=='AI Signals')return;let active=true;async function refresh(){try{const r=await fetch('/api/prediction');if(!r.ok)throw Error();const d=await r.json();if(active)setBrain(d)}catch{if(active)setBrain({reason:'API_UNAVAILABLE'})}}refresh();const timer=setInterval(refresh,60000);return()=>{active=false;clearInterval(timer)}},[page]);
- const modelStatus = brain ? ({
-  MODEL_NOT_TRAINED: 'Model training required.',
-  INSUFFICIENT_BARS: 'More closed candles are needed.',
-  STALE_OR_UNCLOSED_BAR: 'Waiting for a recent closed candle.',
-  DATA_GAP: 'The model needs consecutive closed candles.',
-  MODEL_SCHEMA_MISMATCH: 'The saved model is incompatible.',
-  INVALID_PREDICTION: 'The model returned an invalid result.',
-  RESEARCH_ONLY_NO_VALIDATED_EDGE: 'The experimental model is available for research.',
-  API_UNAVAILABLE: 'Model status is temporarily unavailable.',
- })[brain.reason] ?? 'No validated model result is available.' : 'Checking model status…';
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
  const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
  const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><label>Chart setup <select value={chartProvider} onChange={event => setChartProvider(event.target.value)}>
@@ -113,27 +102,9 @@ function App(){
  {page==='AI Signals'&&<>
  <FedRelease fed={fed} alerts={fedAlerts}/>
  <nav className="signals-jump" aria-label="On this page">
-  <a href="#trading-signals">Trading signals</a>
   <a href="#signals-consensus">AI consensus</a>
   {PROVIDERS.map(provider=><a key={provider} href={'#signals-'+provider}>{LABELS[provider]}</a>)}
  </nav>
- <section className="panel signals-status" id="trading-signals" tabIndex={-1}>
-  <div className="heading">
-   <h2>AI Trading Signals</h2>
-   <span className="signals-wait">WAIT</span>
-  </div>
-  <p role="status">{modelStatus}</p>
-  <div className="tabs" role="group" aria-label="Filter trading signals">
-   {['All','BUY','SELL'].map(f=><button key={f} className={filter===f?'active':''} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{f}</button>)}
-  </div>
-  <p role="status">No validated {filter==='All'?'':filter+' '}signals.</p>
-  <details className="signals-disclosure">
-   <summary>Experimental model probabilities · M15 / 60 min</summary>
-   <div className="cards">
-    {Object.entries({Bullish:'UP',Bearish:'DOWN',Neutral:'FLAT'}).map(([label,key])=><section className="panel metric" key={key}><small>{label}</small><strong>{Number.isFinite(brain?.probabilities?.[key])?(brain.probabilities[key]*100).toFixed(1)+'%':'—'}</strong></section>)}
-   </div>
-  </details>
- </section>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;

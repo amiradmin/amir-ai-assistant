@@ -41,12 +41,38 @@ export function FedRelease({ fed, alerts }) {
     const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
     return () => clearInterval(timer);
   }, []);
+  const [events, setEvents] = useState([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const response = await fetch('/api/fed-calendar', { signal: controller.signal });
+        if (response.ok) setEvents((await response.json()).events);
+      } catch {
+        // The FOMC schedule remains available from the existing Fed feed.
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, []);
+
   const next = fed?.next_at;
-  const seconds = Number.isFinite(next) ? Math.max(0, Math.ceil(next - now)) : null;
-  const clock = seconds === null ? null : [
-    Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60,
-  ];
-  return <section className="panel manual-setup" aria-labelledby="fed-release-title">
+  const nextEvent = [
+    ...events,
+    { title: 'FOMC statement', at: next },
+    { title: 'FOMC press conference', at: fed?.press_at },
+  ].filter(event => event.at > now).sort((a, b) => a.at - b.at)[0];
+  const remaining = nextEvent ? Math.ceil(nextEvent.at - now) : 0;
+  const days = Math.floor(remaining / 86400);
+  const hours = Math.floor(remaining / 3600) % 24;
+  const minutes = Math.floor(remaining / 60) % 60;
+  const seconds = remaining % 60;
+
+  return <section className="panel manual-setup fed-release" aria-labelledby="fed-release-title">
     <div className="heading">
       <h3 id="fed-release-title">Fed releases · XAUUSD</h3>
       {alerts.available && <button onClick={alerts.toggle} aria-pressed={alerts.enabled}>
@@ -55,8 +81,16 @@ export function FedRelease({ fed, alerts }) {
     </div>
     {!fed?.source_ready && <p role="status">{fed ? 'Official Fed feed may be delayed.' : 'Checking the official Fed feed…'}</p>}
     <dl>
-      {clock && <div><dt>Next FOMC statement · Tehran</dt>
-        <dd>{tehranTime.format(next * 1000)} · {clock[0]}d {clock[1]}h {clock[2]}m</dd></div>}
+      <div>
+        <dt>Next scheduled Fed event · Tehran</dt>
+        {nextEvent ? <>
+          <dd>{nextEvent.url ? <a href={nextEvent.url} target="_blank" rel="noreferrer">{nextEvent.title}</a> : nextEvent.title}</dd>
+          <dd>{tehranTime.format(nextEvent.at * 1000)}</dd>
+          <dd><strong role="timer">{days > 0 && `${days}d `}{hours}h {minutes}m {seconds}s</strong></dd>
+        </> : <dd>Schedule unavailable</dd>}
+      </div>
+      {next > now && <div><dt>Next FOMC statement · Tehran</dt>
+        <dd>{tehranTime.format(next * 1000)}</dd></div>}
       {fed?.press_at && <div><dt>Scheduled press conference · Tehran</dt>
         <dd>{tehranTime.format(fed.press_at * 1000)}</dd></div>}
       {fed?.latest && <div><dt>Latest official statement</dt>
