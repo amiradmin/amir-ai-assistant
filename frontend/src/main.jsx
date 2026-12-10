@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity,LayoutDashboard,ChartCandlestick,BrainCircuit,Globe,RefreshCw,ShieldCheck,Database} from 'lucide-react';
 import './style.css';
 import Sentiment from './Sentiment';
+import { EntryChecklist } from './EntryChecklist';
 import Intelligence from './Intelligence';
 import Decision from './Decision';
 import DataHealth from './DataHealth';
@@ -102,9 +103,11 @@ function App(){
  {page==='AI Signals'&&<>
  <FedRelease fed={fed} alerts={fedAlerts}/>
  <nav className="signals-jump" aria-label="On this page">
+  <a href="#signals-entry-checklist">Entry checklist</a>
   <a href="#signals-consensus">AI consensus</a>
   {PROVIDERS.map(provider=><a key={provider} href={'#signals-'+provider}>{LABELS[provider]}</a>)}
  </nav>
+ <EntryChecklist monitors={monitors}/>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;

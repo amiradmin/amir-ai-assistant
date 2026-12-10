@@ -57,5 +57,5 @@ urlpatterns += [
     path("manual-setup/history", manual_setup.history),
 ]
 
-from .fed_calendar import calendar as fed_calendar
-urlpatterns += [path("fed-calendar", fed_calendar)]
+from .market_calendar import calendar as market_calendar
+urlpatterns += [path("market-calendar", market_calendar)]

@@ -85,7 +85,7 @@ function formatUpdateAge(timestamp, now) {
 }
 function ProviderTimeframes({provider,now,monitor,stats,statsError}){
  const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
- const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null);
+ const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null),savedReportAt=useRef(null);
  const endpoint='/api/'+provider+'/skills',name=LABELS[provider];
  async function load(run=false){
   if(pending.current)return;
@@ -98,9 +98,12 @@ function ProviderTimeframes({provider,now,monitor,stats,statsError}){
    if(!alive.current||controller.signal.aborted)return;
    if(Number.isFinite(data.retry_after))setUntil(Date.now()+data.retry_after*1000);
    if(!response.ok)throw Error(data.message||data.reason||'Analysis unavailable');
+   const reportAdvanced=data.created_at && Date.parse(data.created_at)>Date.parse(savedReportAt.current);
+   savedReportAt.current=data.created_at ?? savedReportAt.current;
    setReport(data);setReady(true);setRefreshError(false);
-   if(run){setError('');window.dispatchEvent(new Event('amir-analysis-saved'));}
-  }catch(e){if(alive.current&&!controller.signal.aborted){if(run)setError(e.message);else setRefreshError(true);}}
+   if(run||reportAdvanced)setError('');
+   if(run)window.dispatchEvent(new Event('amir-analysis-saved'));
+  }catch(e){if(alive.current&&!controller.signal.aborted){if(run)setError(e instanceof TypeError ? 'Connection lost during analysis. Checking for a saved report before retrying.' : e.message);else setRefreshError(true);}}
   finally{
    if(alive.current&&!controller.signal.aborted){
     pending.current=false;
@@ -109,7 +112,7 @@ function ProviderTimeframes({provider,now,monitor,stats,statsError}){
   }
  }
  useEffect(()=>{
-  alive.current=true;pending.current=false;
+  alive.current=true;pending.current=false;savedReportAt.current=null;
   const controller=new AbortController();controllerRef.current=controller;
   load();const timer=setInterval(()=>load(),10000);
   return()=>{alive.current=false;controller.abort();clearInterval(timer);};

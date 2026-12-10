@@ -19,3 +19,11 @@
 .manual-chart-key span { border-left: 3px solid; padding-left: 8px; }
 
 .fed-release a:any-link { color: #c5dcff; }
+
+#signals-entry-checklist a:any-link { color: #c5dcff; }
+#signals-entry-checklist li + li { margin-top: 8px; }
+
+.entry-order { margin: 16px 0; padding: 14px; border: 1px solid #354050; border-radius: 8px; }
+.entry-order h4, .entry-alignment h4 { margin: 0; }
+.entry-order dl { margin-bottom: 0; }
+.entry-order dd { font-variant-numeric: tabular-nums; }

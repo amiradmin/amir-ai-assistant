@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 const tehranTime = new Intl.DateTimeFormat(undefined, {
   timeZone: 'Asia/Tehran', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 });
+const calendarUrl = 'https://www.forexfactory.com/calendar?day=today';
 const preference = 'fed-release-browser-alerts';
 const notified = 'fed-release-last-notified';
 const since = Date.now() / 1000;
@@ -41,15 +42,16 @@ export function FedRelease({ fed, alerts }) {
     const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
     return () => clearInterval(timer);
   }, []);
-  const [events, setEvents] = useState([]);
+  const [calendar, setCalendar] = useState(undefined);
+  const events = calendar?.events;
   useEffect(() => {
     const controller = new AbortController();
     async function refresh() {
       try {
-        const response = await fetch('/api/fed-calendar', { signal: controller.signal });
-        if (response.ok) setEvents((await response.json()).events);
+        const response = await fetch('/api/market-calendar', { signal: controller.signal });
+        setCalendar(response.ok ? await response.json() : null);
       } catch {
-        // The FOMC schedule remains available from the existing Fed feed.
+        if (!controller.signal.aborted) setCalendar(null);
       }
     }
     refresh();
@@ -60,12 +62,10 @@ export function FedRelease({ fed, alerts }) {
     };
   }, []);
 
-  const next = fed?.next_at;
-  const nextEvent = [
-    ...events,
-    { title: 'FOMC statement', at: next },
-    { title: 'FOMC press conference', at: fed?.press_at },
-  ].filter(event => event.at > now).sort((a, b) => a.at - b.at)[0];
+  const nextEvent = events?.find(event => event.at > now);
+  const nextTitles = nextEvent
+    ? [...new Set(events.filter(event => event.at === nextEvent.at).map(event => event.title))]
+    : [];
   const remaining = nextEvent ? Math.ceil(nextEvent.at - now) : 0;
   const days = Math.floor(remaining / 86400);
   const hours = Math.floor(remaining / 3600) % 24;
@@ -82,24 +82,21 @@ export function FedRelease({ fed, alerts }) {
     {!fed?.source_ready && <p role="status">{fed ? 'Official Fed feed may be delayed.' : 'Checking the official Fed feed…'}</p>}
     <dl>
       <div>
-        <dt>Next scheduled Fed event · Tehran</dt>
+        <dt>Next high-impact USD release · Tehran</dt>
         {nextEvent ? <>
-          <dd>{nextEvent.url ? <a href={nextEvent.url} target="_blank" rel="noreferrer">{nextEvent.title}</a> : nextEvent.title}</dd>
+          <dd>{nextTitles.join(" · ")}</dd>
           <dd>{tehranTime.format(nextEvent.at * 1000)}</dd>
           <dd><strong role="timer">{days > 0 && `${days}d `}{hours}h {minutes}m {seconds}s</strong></dd>
-        </> : <dd>Schedule unavailable</dd>}
+        </> : <dd>{events ? 'No upcoming high-impact USD events in this week’s feed.' : calendar === null ? 'Forex Factory schedule temporarily unavailable.' : 'Loading Forex Factory schedule…'}</dd>}
+        {calendar?.cached && <dd><small>Showing the last successful Forex Factory update.</small></dd>}
       </div>
-      {next > now && <div><dt>Next FOMC statement · Tehran</dt>
-        <dd>{tehranTime.format(next * 1000)}</dd></div>}
-      {fed?.press_at && <div><dt>Scheduled press conference · Tehran</dt>
-        <dd>{tehranTime.format(fed.press_at * 1000)}</dd></div>}
       {fed?.latest && <div><dt>Latest official statement</dt>
         <dd aria-live="polite"><a href={fed.latest.url} target="_blank" rel="noreferrer">
           {tehranTime.format(fed.latest.published_at * 1000)} · Read statement
         </a></dd></div>}
     </dl>
-    <a href="https://www.federalreserve.gov/newsevents/calendar.htm" target="_blank" rel="noreferrer">
-      Federal Reserve calendar
+    <a href={calendarUrl} target="_blank" rel="noreferrer">
+      Forex Factory calendar
     </a>
   </section>;
 }

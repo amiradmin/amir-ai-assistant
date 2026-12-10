@@ -23,6 +23,7 @@ from .h4_feed import POLICY as H4_POLICY
 from .fed_release import Feed, guard_setup
 
 LOG = logging.getLogger(__name__)
+DIRECTION_THRESHOLD = 20
 PROVIDERS = {"gemini": "Gemini", "groq": "Groq", "cloudflare": "Cloudflare"}
 
 
@@ -114,9 +115,9 @@ def public_setup(provider, setup):
 def score_bias(scores):
     m15, h1 = (scores.get(tf) for tf in ("M15", "H1"))
     if type(m15) is int and type(h1) is int:
-        if min(m15, h1) > 20:
+        if min(m15, h1) > DIRECTION_THRESHOLD:
             return "BUY"
-        if max(m15, h1) < -20:
+        if max(m15, h1) < -DIRECTION_THRESHOLD:
             return "SELL"
     return "NEUTRAL"
 
@@ -220,13 +221,25 @@ def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, iden
         "SELECT payload FROM manual_trade_setup WHERE provider=%s ORDER BY analysis_at DESC LIMIT 8",
         (provider,),
     ).fetchall()
-    frames = report[1].get("timeframes", {}) if report and 0 <= now - report[0].timestamp() < policy.ttl else {}
-    bias = score_bias({tf: frames.get(tf, {}).get("score") for tf in ("M15", "H1")})
+    frames = report[1].get("timeframes", {}) if report else {}
+    scores = {tf: frames.get(tf, {}).get("score") for tf in ("M15", "H1")}
+    report_fresh = bool(report and 0 <= now - report[0].timestamp() < policy.ttl)
+    bias = score_bias(scores) if report_fresh else "NEUTRAL"
+    score_evidence = {}
+    for tf in scores:
+        frame = frames.get(tf, {})
+        score_evidence[tf] = bool(frame.get("evidence_status") == "AVAILABLE"
+                                  and frame.get("stale") is False and frame.get("provisional") is False)
     payload = {
         "checked_at": now, "provider": provider, "symbol": SYMBOL, "strategy": STRATEGY, "status": status,
         "next_action": ACTIONS[status].replace("Gemini", PROVIDERS[provider]), "data_issue": issue,
         "reason": setup["reason"] if setup else candidate_reason,
         "bias": bias,
+        "alignment": {
+            "scores": scores, "threshold": DIRECTION_THRESHOLD,
+            "report_at": report[0].timestamp() if report else None,
+            "fresh": report_fresh, "verified": score_evidence,
+        },
         "recent_events": [{key: item[key] for key in ("id", "direction", "events")} for (item,) in recent],
         "quote_at": quote["quote_time"] if quote else None,
         "price": price, "price_side": "Ask" if setup and setup["direction"] == "BUY" else "Bid",
