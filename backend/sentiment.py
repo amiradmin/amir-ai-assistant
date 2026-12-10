@@ -9,6 +9,24 @@ from assistant import cloudflare_client
 from assistant.sentiment import headlines,analyze,analyze_groq,analyze_openrouter,analyze_cloudflare
 
 INTERVAL=timedelta(minutes=5)
+HEADLINE_LOCKS = {"gemini": 847123, "groq": 847125, "openrouter": 847127, "cloudflare": 847129}
+
+
+def headline_attempt_table(provider):
+    return "sentiment_attempt" if provider == "gemini" else f"{provider}_sentiment_attempt"
+
+
+def write_headline_status(conn, provider, attempted_at, state, stage, **fields):
+    payload = {
+        "state": state, "stage": stage, "attempted_at": attempted_at.isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(), **fields,
+    }
+    conn.execute(
+        "INSERT INTO sentiment_provider_status(provider,payload) VALUES(%s,%s::jsonb) "
+        "ON CONFLICT(provider) DO UPDATE SET payload=EXCLUDED.payload",
+        (provider, json.dumps(payload)),
+    )
+    return payload
 log=logging.getLogger(__name__)
 
 def retry_unavailable(fn, pause=time.sleep):
@@ -48,8 +66,8 @@ def sentiment(request, provider="gemini"):
     if provider not in ("gemini","groq","openrouter","cloudflare"):
         return Response({"reason":"UNKNOWN_PROVIDER"},status=404)
     history="sentiment_history" if provider=="gemini" else "groq_sentiment_history" if provider=="groq" else f"{provider}_sentiment_history"
-    attempts="sentiment_attempt" if provider=="gemini" else "groq_sentiment_attempt" if provider=="groq" else f"{provider}_sentiment_attempt"
-    lock_id=847123 if provider=="gemini" else 847125 if provider=="groq" else 847127 if provider=="openrouter" else 847129
+    attempts=headline_attempt_table(provider)
+    lock_id=HEADLINE_LOCKS[provider]
     if request.method=="POST" and request.content_type!="application/json":
         return Response({"reason":"JSON_REQUIRED"},status=415)
     timing={}
@@ -79,8 +97,7 @@ def sentiment(request, provider="gemini"):
                 return Response({"reason":"COOLDOWN_5_MIN",**timing},status=429)
             conn.execute(f"INSERT INTO {attempts}(id,attempted_at) VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             def save_state(state, stage, **fields):
-                payload={"state":state,"stage":stage,"attempted_at":now.isoformat(),"updated_at":datetime.now(timezone.utc).isoformat(),**fields}
-                conn.execute("INSERT INTO sentiment_provider_status(provider,payload) VALUES(%s,%s::jsonb) ON CONFLICT(provider) DO UPDATE SET payload=EXCLUDED.payload",(provider,json.dumps(payload)))
+                payload=write_headline_status(conn,provider,now,state,stage,**fields)
                 conn.commit()
                 return payload
             save_state("RUNNING","news")

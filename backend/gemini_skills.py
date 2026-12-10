@@ -7,6 +7,8 @@ from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
 from . import h4_feed, recovery
+from .sentiment import HEADLINE_LOCKS, INTERVAL as HEADLINE_COOLDOWN, headline_attempt_table, write_headline_status
+from assistant.sentiment import headlines
 from assistant import cloudflare_client
 from assistant.openrouter_client import ResponseError
 from assistant.gemini.evidence import technical_evidence,fundamental_evidence,litefinance_session_gap
@@ -18,6 +20,41 @@ PROVIDERS={
     "groq":("groq_skill_reports","groq_skill_attempt","groq_sentiment_history",847126,"GROQ_API_KEY"),
 }
 INTERVAL=300
+
+def due_headline_items(conn, provider, news_table, now, refresh_seconds):
+    news = conn.execute(f"SELECT created_at,payload FROM {news_table} ORDER BY created_at DESC LIMIT 1").fetchone()
+    if refresh_seconds is None or (news and (now - news[0]).total_seconds() < refresh_seconds):
+        return news, []
+    if not conn.execute("SELECT pg_try_advisory_lock(%s)", (HEADLINE_LOCKS[provider],)).fetchone()[0]:
+        return news, []
+
+    # A manual refresh may have finished between the first read and lock acquisition.
+    news = conn.execute(f"SELECT created_at,payload FROM {news_table} ORDER BY created_at DESC LIMIT 1").fetchone()
+    if news and (now - news[0]).total_seconds() < refresh_seconds:
+        return news, []
+    attempts = headline_attempt_table(provider)
+    attempt = conn.execute(f"SELECT attempted_at FROM {attempts} WHERE id=1").fetchone()
+    if attempt and now - attempt[0] < HEADLINE_COOLDOWN:
+        return news, []
+
+    conn.execute(
+        f"INSERT INTO {attempts}(id,attempted_at) VALUES(1,%s) "
+        "ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at", (now,)
+    )
+    try:
+        items = headlines()
+        if not items:
+            raise ValueError("No recent headlines")
+    except Exception as exc:
+        if isinstance(exc, HTTPError):
+            exc.close()
+        logging.getLogger(__name__).warning("Scheduled %s headline fetch failed: %s", provider, type(exc).__name__)
+        write_headline_status(conn, provider, now, "FAILED", "news", news_ok=False,
+                              message="Could not fetch recent headlines. Previous analysis preserved.")
+        return news, []
+    write_headline_status(conn, provider, now, "RUNNING", "ai", news_ok=True, headline_count=len(items))
+    return news, items
+
 
 @api_view(["GET","POST"])
 def skills(request,provider="gemini"):
@@ -31,6 +68,9 @@ def skills(request,provider="gemini"):
         with connection() as conn:
             if request.method=="POST":
                 if request.content_type!="application/json":return Response({"reason":"JSON_REQUIRED"},status=415)
+                headline_refresh = request.data.get("headline_refresh_seconds") if isinstance(request.data, dict) else None
+                if headline_refresh is not None and (type(headline_refresh) is not int or headline_refresh < 300):
+                    return Response({"reason": "INVALID_HEADLINE_INTERVAL"}, status=400)
                 if not configured:return Response({"reason":"PROVIDER_NOT_CONFIGURED",**meta},status=503)
                 if not conn.execute("SELECT pg_try_advisory_lock(%s)",(lock_id,)).fetchone()[0]:return Response({"reason":"RUNNING",**meta},status=409)
             now=datetime.now(timezone.utc)
@@ -53,7 +93,7 @@ def skills(request,provider="gemini"):
                     }
                 return Response(dict(report, created_at=row[0].isoformat(), retry_after=retry, h4_feed=h4, **meta))
             if retry:return Response({"reason":"COOLDOWN","retry_after":retry,**meta},status=429)
-            news=conn.execute(f"SELECT created_at,payload FROM {news_table} ORDER BY created_at DESC LIMIT 1").fetchone()
+            news, headline_items = due_headline_items(conn, provider, news_table, now, headline_refresh)
             fundamental={"status":"NO_NEWS"}
             if news:
                 fundamental=fundamental_evidence(news[1],news[0],now)
@@ -65,7 +105,24 @@ def skills(request,provider="gemini"):
             conn.execute(f"INSERT INTO {attempts} VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             conn.commit()
             retry=INTERVAL
-            report=analyze(evidence,provider=provider)
+            try:
+                report = analyze(evidence, provider=provider, headline_items=headline_items) if headline_items else analyze(evidence, provider=provider)
+            except Exception:
+                if headline_items:
+                    write_headline_status(conn, provider, now, "FAILED", "ai", news_ok=True,
+                                          message="Combined analysis failed. Previous headline analysis preserved.")
+                    conn.commit()
+                raise
+            if headline_items:
+                headline_report = report.pop("headline_analysis", None)
+                if headline_report is None:
+                    write_headline_status(conn, provider, now, "FAILED", "ai", news_ok=True,
+                                          message="Incomplete headline analysis. Previous analysis preserved.")
+                else:
+                    conn.execute(f"INSERT INTO {news_table}(created_at,payload) VALUES(%s,%s)",
+                                 (datetime.now(timezone.utc), Jsonb(headline_report)))
+                    write_headline_status(conn, provider, now, "SUCCESS", "ai", news_ok=True,
+                                          headline_count=len(headline_items))
             stamp=conn.execute(f"INSERT INTO {reports}(payload) VALUES(%s) RETURNING created_at",(Jsonb(report),)).fetchone()[0]
             return Response(dict(report,created_at=stamp.isoformat(),retry_after=max(0,math.ceil(INTERVAL-(datetime.now(timezone.utc)-now).total_seconds())),**meta))
     except HTTPError as exc:

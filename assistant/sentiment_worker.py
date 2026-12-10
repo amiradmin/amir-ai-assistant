@@ -12,15 +12,17 @@ PROVIDERS = ("gemini", "groq", "cloudflare")
 log = logging.getLogger("sentiment-worker")
 
 
-def request_json(url, *, generate=False):
-    request = Request(url, data=b"{}", headers={"Content-Type": "application/json"}) if generate else url
-    with urlopen(request, timeout=155 if generate else 10) as response:
+def request_json(url, *, payload=None):
+    request = url if payload is None else Request(
+        url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}
+    )
+    with urlopen(request, timeout=155 if payload is not None else 10) as response:
         return json.load(response)
 
 
-def provider_backoff(url, interval, failures):
+def provider_backoff(url, interval, headline_interval, failures):
     try:
-        delay, attempted = refresh(url, interval)
+        delay, attempted = refresh(url, interval, headline_interval)
         return delay, 60 if attempted else 0, 0 if attempted else failures
     except HTTPError as exc:
         with exc:
@@ -42,7 +44,7 @@ def provider_backoff(url, interval, failures):
     return interval, pause, failures + 1
 
 
-def refresh(url, interval):
+def refresh(url, interval, headline_interval):
     state = request_json(url)
     if not state.get("configured"):
         return interval, False
@@ -54,7 +56,7 @@ def refresh(url, interval):
     delay = max(state.get("retry_after", 0), cooldown, freshness)
     if delay > 0:
         return delay, False
-    result = request_json(url, generate=True)
+    result = request_json(url, payload={"headline_refresh_seconds": headline_interval})
     log.info("%s saved at %s", url, result.get("created_at"))
     return interval, True
 
@@ -67,17 +69,15 @@ def main():
     jobs = {}
     provider_state = dict.fromkeys(PROVIDERS, (0, 0))
     for provider in PROVIDERS:
-        sentiment = "/sentiment" if provider == "gemini" else f"/sentiment/{provider}"
-        jobs[api + sentiment] = (provider, headline_interval, 0)
-        jobs[f"{api}/{provider}/skills"] = (provider, technical_interval, 0)
-    log.info("Refreshing %d providers: technical every %ss, headlines every %ss", len(PROVIDERS), technical_interval, headline_interval)
+        jobs[f"{api}/{provider}/skills"] = (provider, 0)
+    log.info("Refreshing %d providers: technical every %ss, including headlines when at least %ss old", len(PROVIDERS), technical_interval, headline_interval)
     while True:
-        for url, (provider, interval, due) in jobs.items():
+        for url, (provider, due) in jobs.items():
             started = time.monotonic()
             paused_until, failures = provider_state[provider]
             if started >= max(due, paused_until):
-                delay, pause, failures = provider_backoff(url, interval, failures)
-                jobs[url] = (provider, interval, started + delay)
+                delay, pause, failures = provider_backoff(url, technical_interval, headline_interval, failures)
+                jobs[url] = (provider, started + delay)
                 provider_state[provider] = (time.monotonic() + pause, failures)
         time.sleep(10)
 

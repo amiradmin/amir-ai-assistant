@@ -147,11 +147,13 @@ def take_request(conn, peer, now, periods, repair_h4=False):
         if pending:
             return pending
         conn.execute("UPDATE recovery_peer SET pending_tf=NULL,pending_from=NULL,pending_to=NULL WHERE id=1")
-    rows = cursors(conn)
-    page = next((p for tf in MINUTES if tf in rows
-                 and (p := next_page(tf, rows[tf]["next_open"], now, periods))), None)
-    if page is None and repair_h4:
-        page = h4_backfill(conn, now, periods)
+    # An unscanned H4 range can be recovered in a few pages even when the
+    # minute cursor has days of backlog. Finish any outstanding page first.
+    page = h4_backfill(conn, now, periods) if repair_h4 else None
+    if page is None:
+        rows = cursors(conn)
+        page = next((p for tf in MINUTES if tf in rows
+                     and (p := next_page(tf, rows[tf]["next_open"], now, periods))), None)
     if page is None:
         for retry in conn.execute("""SELECT timeframe,start_open,end_open FROM recovery_pages
                    WHERE missing+unresolved>0 AND received_at < %s ORDER BY received_at LIMIT 50""",

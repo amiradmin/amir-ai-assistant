@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "broker": "LiteFinance-MT5-Live",
+  "symbol": "XAUUSD_l",
+  "periods": [
+    {
+      "start_wall": "2026-12-05T00:00:00",
+      "end_wall": "2027-03-28T00:00:00",
+      "offset_minutes": 120,
+      "status": "verified",
+      "evidence": "LiteFinance client agreement documents GMT+2 outside the summer interval. Corroborated by synchronized LiteFinance-MT5-Live observations on December 7, 9 and 10, 2026. https://www.litefinance.org/uploads/documents/pdf-litefinance/litefinance-client-agreement-en.pdf#page=7"
+    }
+  ]
+}
