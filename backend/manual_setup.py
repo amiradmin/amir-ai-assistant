@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from math import isclose
 import logging
 import os
+from threading import Thread
 import time
 
 from psycopg import Error
@@ -19,6 +20,7 @@ from assistant.manual_setup import (
 )
 from assistant.timescale_store import connection, fetch_bars
 from .h4_feed import POLICY as H4_POLICY
+from .fed_release import Feed, guard_setup
 
 LOG = logging.getLogger(__name__)
 PROVIDERS = {"gemini": "Gemini", "groq": "Groq", "cloudflare": "Cloudflare"}
@@ -126,7 +128,7 @@ def h4_is_available(payload):
             and h4.get("stale") is False and h4.get("provisional") is False)
 
 
-def cycle(conn, policy, now):
+def cycle(conn, policy, now, fed=None):
     # Serialize monitor instances across deployments and persist a complete snapshot.
     conn.execute("SELECT pg_advisory_xact_lock(847137)")
     bars = fetch_bars(conn, SYMBOL, "M15", 50)
@@ -153,10 +155,10 @@ def cycle(conn, policy, now):
     if policy.extra_cost is None and issue is None:
         issue = "Configure round-trip slippage and commission in price units"
     for provider in PROVIDERS:
-        update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue)
+        update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue, fed)
 
 
-def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue):
+def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, identity, issue, fed=None):
     row = conn.execute(
         "SELECT payload FROM manual_trade_setup WHERE provider=%s ORDER BY analysis_at DESC LIMIT 1",
         (provider,),
@@ -232,6 +234,7 @@ def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, iden
         "analysis_at": setup["analysis_at"] if setup else report[0].timestamp() if report else None,
         "h4_available": setup["h4_available"] if setup else bool(report and h4_is_available(report[1])),
         "setup": public_setup(provider, setup) if setup else None,
+        "fed_source": fed or {},
         "specification": spec if status == "ENTRY_CONFIRMED" else None,
     }
     conn.execute(
@@ -243,10 +246,12 @@ def update_provider(conn, provider, policy, now, bars, hourly, quote, spec, iden
 
 def monitor():
     policy = settings()
+    feed = Feed()
+    Thread(target=feed.run, name="fed-release-feed", daemon=True).start()
     while True:
         try:
             with connection() as conn:
-                cycle(conn, policy, time.time())
+                cycle(conn, policy, time.time(), feed.data)
         except Exception:
             LOG.exception("Manual setup monitor cycle failed")
         time.sleep(5)
@@ -277,7 +282,7 @@ def current(request):
         if payload["quote_at"] is not None and now - payload["quote_at"] > 30:
             payload.update(status="DATA_NOT_READY", next_action=ACTIONS["DATA_NOT_READY"],
                            price=None, distance=None, specification=None, data_issue="Broker quote is stale")
-        return Response(payload)
+        return Response(guard_setup(payload, payload.pop("fed_source", {}), now))
     return Response(unavailable(), status=503)
 
 

@@ -1,6 +1,7 @@
 export const STATUS_LABEL = {
   NO_SETUP: 'No setup',
   DATA_NOT_READY: 'Data not ready',
+  WAIT_FOR_FED_CONFIRMATION: 'Waiting for Fed confirmation',
   WAIT_FOR_BREAKOUT: 'Waiting for breakout',
   WAIT_FOR_RETEST: 'Waiting for retest',
   WAIT_FOR_CONFIRMATION: 'Waiting for M15 confirmation',
