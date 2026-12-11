@@ -128,7 +128,7 @@ def summarize(samples):
     }
 
 
-def comparison_series(reports, candles, frame, now):
+def comparison_series(reports, candles, frame, now, reference_bars=None, diagnostics=None):
     """Walk-forward reconstruction: only matured earlier windows calibrate each forecast.
     Reference is the report's verified close, never the future window's opening price.
     """
@@ -137,6 +137,8 @@ def comparison_series(reports, candles, frame, now):
     pending = []
     points = []
     next_start = 0
+    accepted = 0
+    rejected_reference = 0
     for created, provider, report in reports:
         if created > now:
             break
@@ -151,8 +153,10 @@ def comparison_series(reports, candles, frame, now):
         reference = (report.get("reference_closes") or {}).get(frame)
         if not isinstance(reference, (int, float)) or not isfinite(reference) or reference <= 0 or as_of is None:
             continue
-        anchor = candles.get(int(as_of) - CANDLE_SECONDS)
-        if not anchor or abs(anchor[1] - reference) > .00001:
+        anchor = (reference_bars.get(int(as_of)) if reference_bars is not None
+                  else (candles.get(int(as_of) - CANDLE_SECONDS) or (None, None))[1])
+        if anchor is None or abs(anchor - reference) > .00001:
+            rejected_reference += 1
             continue
         start = ceil(created / CANDLE_SECONDS) * CANDLE_SECONDS
         end = start + horizon
@@ -171,8 +175,12 @@ def comparison_series(reports, candles, frame, now):
                            "target_at": datetime.fromtimestamp(end, timezone.utc).isoformat(),
                            "predicted_close": round(predicted, 6), "actual_close": actual,
                            "reference_close": reference, "score": score, "samples": len(prior)})
+        accepted += 1
         pending.append((end, category, 100 * (actual / reference - 1)))
         next_start = end
+    if diagnostics is not None:
+        diagnostics.update(completed_windows=accepted, reference_mismatches=rejected_reference,
+                           calibration_counts={key: len(values) for key, values in history.items()}, minimum_samples=MIN_SAMPLES)
     return points[-40:]
 
 
@@ -201,6 +209,20 @@ def calculate(conn, now):
             (since, now),
         )
     }
+    # Match reference closes to each report's own verified timeframe, including broker-native H4.
+    reference_bars = {"M15": {at + CANDLE_SECONDS: close for at, (_, close) in candles.items()},
+                      "H1": {}, "H4": {}}
+    for at, close in conn.execute("""SELECT time,close FROM market_bars
+        WHERE symbol='XAUUSD_l' AND timeframe='H1' AND source='ea_utc'
+        AND time BETWEEN %s AND %s""", (since, now)):
+        reference_bars["H1"][int(at.timestamp()) + 3600] = close
+    for at, close in conn.execute("""SELECT b.utc_open,b.close FROM recovery_native_bars b
+        LEFT JOIN recovery_conflicts c ON c.timeframe=b.timeframe AND c.utc_open=b.utc_open
+        WHERE b.timeframe='H4' AND b.grid='broker_h4' AND c.utc_open IS NULL
+        AND b.utc_open BETWEEN %s AND %s
+        AND b.received_at >= b.utc_open + interval '4 hours' AND b.received_at <= %s""",
+        (since, now, now)):
+        reference_bars["H4"][int(at.timestamp()) + 14400] = close
     frames = {}
     providers = {provider: {} for provider in PROVIDERS}
     for key, horizons in (("fundamental", ("Fundamental",)), ("technical", ("M15", "H1", "H4"))):
@@ -213,7 +235,10 @@ def calculate(conn, now):
             providers[provider].update({frame: summarize(samples) for frame, samples in own_data.items()})
             if key == "technical":
                 for frame in horizons:
-                    providers[provider][frame]["series"] = comparison_series(own_reports, candles, frame, now.timestamp())
+                    diagnostic = {}
+                    providers[provider][frame]["series"] = comparison_series(
+                        own_reports, candles, frame, now.timestamp(), reference_bars[frame], diagnostic)
+                    providers[provider][frame]["comparison_diagnostics"] = diagnostic
     return {"frames": frames, "providers": providers,
             "lookback_days": LOOKBACK_DAYS, "minimum_samples": MIN_SAMPLES}
 
@@ -221,11 +246,11 @@ def calculate(conn, now):
 @api_view(["GET"])
 def performance(request):
     try:
-        result = cache.get("gauge-performance-v4")
+        result = cache.get("gauge-performance-v5")
         if result is None:
             with connection() as conn:
                 result = calculate(conn, datetime.now(timezone.utc))
-            cache.set("gauge-performance-v4", result, 300)
+            cache.set("gauge-performance-v5", result, 300)
     except Error:
         LOG.exception("Could not calculate gauge performance")
         return Response({"detail": "Historical gauge performance is unavailable"}, status=503)

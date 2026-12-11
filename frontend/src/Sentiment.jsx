@@ -72,7 +72,7 @@ function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,create
   <strong>{label}</strong>
   <GaugePerformance frame={tf} score={valid&&!stale&&!assessment.provisional?score:null} result={stats} error={statsError}/>
   <TimeframeForecast tf={tf} assessment={assessment} evidence={evidence} bars={bars} stats={stats} now={now} createdAt={createdAt}/>
-  <PredictionVsActualChart tf={tf} points={stats?.series} error={statsError}/>
+  <PredictionVsActualChart tf={tf} points={stats?.series} error={statsError} diagnostics={stats?.comparison_diagnostics}/>
   <p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
  </article>;
