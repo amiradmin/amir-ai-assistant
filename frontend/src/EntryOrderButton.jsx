@@ -22,6 +22,34 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   const [command, setCommand] = useState(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reviewed, setReviewed] = useState(null);
+  const [reviewing, setReviewing] = useState(false);
+  const manual = provider === 'manual';
+  const reviewKey = JSON.stringify([setup.id, setup.direction, volume, stop, target, risk]);
+  const reviewedQuote = reviewed?.key === reviewKey ? reviewed.quote : null;
+  const reviewValid = !manual || Boolean(reviewedQuote && quote &&
+    Number.isFinite(reviewedQuote.entry_tolerance) &&
+    Math.abs((setup.direction === 'BUY' ? quote.ask : quote.bid) -
+      (setup.direction === 'BUY' ? reviewedQuote.ask : reviewedQuote.bid)) <= reviewedQuote.entry_tolerance &&
+    quote.ask - quote.bid <= reviewedQuote.ask - reviewedQuote.bid + reviewedQuote.tick_size &&
+    Date.now() / 1000 - reviewedQuote.quote_at <= 30);
+
+  async function reviewLatestQuote() {
+    if (reviewing || busy || command || !orderValid || !ready) return;
+    setReviewing(true);
+    setReviewed(null);
+    setMessage('');
+    try {
+      const response = await fetch('/api/manual-entry/quote', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? 'MT5 quote unavailable.');
+      setReviewed({ key: reviewKey, quote: data });
+    } catch (error) {
+      setMessage(error.message || 'MT5 quote unavailable.');
+    } finally {
+      setReviewing(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,10 +90,11 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }, [id, waiting]);
 
   async function submit() {
-    if (eaProblem || !ready || busy || command || !orderValid || risk <= 0 || risk > maxRisk) return;
+    if (eaProblem || !ready || busy || command || !orderValid || !reviewValid || risk <= 0 || risk > maxRisk) return;
+    const orderQuote = manual ? reviewedQuote : quote;
     const summary = [
       `${setup.direction} ${setup.symbol}`, `Volume ${volume} lots`, `Stop Loss ${stop}`, `Take Profit ${target}`, `Risk budget ${risk}%`,
-      ...(quote ? [`Reviewed ${setup.direction === 'BUY' ? 'Ask ' + quote.ask : 'Bid ' + quote.bid}`] : []),
+      ...(orderQuote ? [`Reviewed ${setup.direction === 'BUY' ? 'Ask ' + orderQuote.ask : 'Bid ' + orderQuote.bid}`] : []),
     ].join('\n');
     if (!window.confirm('Send this market order to the configured ' + mode + ' MT5 account?\n\n' + summary)) return;
     setBusy(true);
@@ -76,12 +105,13 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
         body: JSON.stringify({
           provider, setup_id: setup.id, volume, risk,
           side: setup.direction, stop, tp: target,
-          ...(quote && { bid: quote.bid, ask: quote.ask, quote_at: quote.quote_at }),
+          ...(orderQuote && { bid: orderQuote.bid, ask: orderQuote.ask, quote_at: orderQuote.quote_at }),
         }),
       });
       const data = await response.json();
       if (!response.ok) {
         setMessage(data.detail ?? 'The order could not be queued.');
+        if (manual) setReviewed(null);
         return;
       }
       setCommand(data);
@@ -93,7 +123,11 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }
 
   return <div className="manual-buttons">
-    <button type="button" disabled={Boolean(eaProblem) || !ready || !orderValid || risk <= 0 || risk > maxRisk || busy || !!command}
+    {manual && !command && <button type="button" disabled={reviewing || busy || !ready || !orderValid || risk <= 0 || risk > maxRisk}
+      onClick={reviewLatestQuote}>{reviewing ? 'Reviewing…' : 'Review latest quote'}</button>}
+    {manual && reviewedQuote && <span>Reviewed Bid {reviewedQuote.bid} · Ask {reviewedQuote.ask}</span>}
+    {manual && !reviewValid && !command && <span>Review the latest quote before submitting.</span>}
+    <button type="button" disabled={Boolean(eaProblem) || !ready || !orderValid || !reviewValid || reviewing || risk <= 0 || risk > maxRisk || busy || !!command}
       onClick={submit}>{busy ? 'Submitting…' : 'Open position via AmirCommandEA'}</button>
     {onNewOrder && ['FILLED', 'REJECTED', 'EXPIRED'].includes(command?.state) &&
       <button type="button" onClick={onNewOrder}>New manual order</button>}
