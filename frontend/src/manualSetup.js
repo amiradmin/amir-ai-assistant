@@ -58,3 +58,35 @@ export function positionSize({ balance, risk, currency, spec, levels }) {
   const volume = Number((spec.volume_min + increments * spec.volume_step).toFixed(8));
   return volume <= ceiling ? volume : null;
 }
+
+export function manualRiskMetrics({ quote, direction, volume, stop, target, risk }) {
+  if (!quote || !['BUY', 'SELL'].includes(direction)) return null;
+  const { balance, equity, bid, ask, tick_size: tick, tick_value_loss: tickValue,
+    entry_tolerance: tolerance, cost, volume_min: min, volume_max: max,
+    volume_step: step, max_risk_percent: maxRisk } = quote;
+  const capital = Math.min(balance, equity);
+  if (![capital, bid, ask, tick, tickValue, min, max, step, maxRisk, volume, stop, target, risk]
+      .every(x => Number.isFinite(x) && x > 0) ||
+      ![cost, tolerance].every(x => Number.isFinite(x) && x >= 0) || ask <= bid) return null;
+  const sign = direction === 'BUY' ? 1 : -1;
+  const entry = sign === 1 ? ask : bid;
+  const low = entry - tolerance, high = entry + tolerance;
+  const worst = sign === 1 ? high : low;
+  const budget = capital * risk / 100;
+  const loss = Math.ceil((Math.max(Math.abs(low - stop), Math.abs(high - stop)) + cost) / tick) * tickValue * volume;
+  const profit = (sign * (target - entry) - cost) / tick * tickValue * volume;
+  const maxStopDistance = Math.max(0, Math.floor(budget / (tickValue * volume)) * tick - cost - tolerance);
+  const actualRisk = loss / capital * 100;
+  const steps = (volume - min) / step;
+  let issue = '';
+  if (risk > maxRisk) issue = 'Risk percentage exceeds the manual order limit.';
+  else if (volume < min || volume > max || Math.abs(steps - Math.round(steps)) > 1e-7)
+    issue = 'Selected volume does not match broker lot limits or increments.';
+  else if ([stop, target].some(value => Math.abs(value / tick - Math.round(value / tick)) > 1e-7))
+    issue = 'Stop Loss and Take Profit must match the broker price increment.';
+  else if (sign * ((sign === 1 ? low : high) - stop) <= 0 || sign * (target - worst) <= 0 ||
+    sign * ((sign === 1 ? bid : ask) - stop) <= 0 || sign * (target - (sign === 1 ? bid : ask)) <= 0)
+    issue = 'Stop Loss and Take Profit must bracket the entry zone and current exit quote.';
+  else if (loss > budget) issue = 'Selected volume exceeds the live risk budget.';
+  return { entry, loss, profit, budget, actualRisk, maxStopDistance, issue };
+}
