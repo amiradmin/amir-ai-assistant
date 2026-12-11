@@ -4,7 +4,7 @@ import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
-import SignalDisclosure from './SignalDisclosure.jsx';
+import SignalDisclosure,{useDisclosurePreference} from './SignalDisclosure.jsx';
 import TimeframeForecast,{useForecastBars} from './TimeframeForecast.jsx';
 import PredictionVsActualChart from './PredictionVsActualChart.jsx';
 import {GaugePerformance,useGaugePerformance} from './GaugePerformance.jsx';
@@ -53,7 +53,7 @@ function ProviderTradeBias({provider, report, now, unavailable, showLevel}){
   <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable} showLevel={showLevel}/>
  </div>;
 }
-function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,createdAt,compact}){
+function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,createdAt,compact,provider}){
  const gradient=useId();
  const score=assessment?.score;
  const valid=Number.isInteger(score)&&score>=-100&&score<=100;
@@ -64,7 +64,7 @@ function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,create
  return <article className="sentiment-frame">
   <div className="heading"><b>{tf}</b><small className={stale||assessment?.provisional?'sentiment-frame-warn':''}>{!valid?'No score':stale?'Stale':assessment.provisional?'Provisional':'Recent'}{valid&&stale&&assessment.provisional?' · Provisional':''}</small></div>
   {compact&&<strong>{valid?(score>0?'+'+score:score):'—'} · {label}</strong>}
-  <SignalDisclosure enabled={compact} title="Gauge, outlook and history">
+  <SignalDisclosure enabled={compact} storageKey={provider+'/gauge/'+tf} title="Gauge, outlook and history">
   <svg viewBox="0 0 220 145" role="img" aria-label={tf+' '+label+(valid?' '+score:'')}>
    <defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs>
    <path d="M25 105 A85 85 0 0 1 195 105" fill="none" stroke={valid?`url(#${gradient})`:'#39404a'} strokeWidth="13" strokeLinecap="round" opacity={stale ? 0.55 : 1}/>
@@ -129,20 +129,22 @@ function ProviderTimeframes({provider,now,monitor,stats,statsError,forecastBars,
  const countdown=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
  return <section className="sentiment-timeframes"><div className="heading"><h2>Technical alignment by timeframe</h2><button className="gemini" disabled={!ready||busy||remaining>0||report?.configured===false} onClick={()=>load(true)}>{busy?'Analyzing…':'Analyze Timeframes · '+name}</button></div>
  <small>Independent AI assessment of stored closed candles · descriptive scores, not probabilities or trade signals.</small>
- <SignalDisclosure enabled={compact} title="Analysis schedule" summary={formatUpdateAge(report?.created_at,now)}><div className="sentiment-schedule"><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Last update</small><b>{formatUpdateAge(report?.created_at, now)}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div></SignalDisclosure>
+ <SignalDisclosure enabled={compact} storageKey={provider+'/schedule'} title="Analysis schedule" summary={formatUpdateAge(report?.created_at,now)}><div className="sentiment-schedule"><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Last update</small><b>{formatUpdateAge(report?.created_at, now)}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div></SignalDisclosure>
  {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
  {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
  <ProviderTradeBias provider={provider} report={report} now={now} showLevel={!monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
- {monitor && <SignalDisclosure enabled={compact} title="Trade setup and levels" summary={monitor.data?.status?.replaceAll("_"," ")||"Checking monitor"}><TradeSetup monitor={monitor}/></SignalDisclosure>}
- <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge compact={compact} key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError} evidence={report?.evidence?.technical?.[tf]} bars={forecastBars?.[tf]} createdAt={report?.created_at}/>)}</div>
+ {monitor && <SignalDisclosure enabled={compact} storageKey={provider+'/setup'} title="Trade setup and levels" summary={monitor.data?.status?.replaceAll("_"," ")||"Checking monitor"}><TradeSetup monitor={monitor}/></SignalDisclosure>}
+ <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge provider={provider} compact={compact} key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError} evidence={report?.evidence?.technical?.[tf]} bars={forecastBars?.[tf]} createdAt={report?.created_at}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
 function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastBars}){
  const name=LABELS[provider];
  const gradient=useId();
  const detailsId=useId();
- const [expanded,setExpanded]=useState(false);
+ const [expanded,setExpanded]=useDisclosurePreference(signalsPage?provider+'/news-details':null);
+ const [headlineOpen,setHeadlineOpen]=useDisclosurePreference(signalsPage?provider+'/headline':null);
+ const [providerDetailsOpen,setProviderDetailsOpen]=useDisclosurePreference(signalsPage?provider+'/provider-details':null);
  const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Live Headlines');
  const [timing,setTiming]=useState(null),[now,setNow]=useState(Date.now()),[offset,setOffset]=useState(0);
  const pending=useRef(false);
@@ -172,14 +174,14 @@ function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastB
   });
  const headlineAnalysis = <>
  <div className="heading"><h3>Headline sentiment</h3><button className="gemini" disabled={!timing||running||remaining>0||timing?.configured===false} onClick={()=>load(true)}>{running?'Analyzing…':'↻ Analyze with '+name}</button></div>
- <div className="sentiment-schedule"><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div><div><small>Last update</small><b>{formatUpdateAge(data?.created_at, now + offset)}</b></div></div><details className="signals-disclosure"><summary>Provider details <span>· {status}</span></summary><div className="sentiment-schedule"><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div></details>
+ <div className="sentiment-schedule"><div><small>Next available analysis (local time)</small><b>{timing?.configured===false?'Not configured':timing?new Date(timing.next_analysis_at).toLocaleString():'—'}</b></div><div><small>Countdown</small><b className="green">{timing?.configured===false?'—':remaining===0?'Available':countdown}</b></div><div><small>Last successful analysis</small><b>{data?.created_at?new Date(data.created_at).toLocaleString():'—'}</b></div><div><small>Last update</small><b>{formatUpdateAge(data?.created_at, now + offset)}</b></div></div><details className="signals-disclosure" open={providerDetailsOpen} onToggle={e=>setProviderDetailsOpen(e.currentTarget.open)}><summary>Provider details <span>· {status}</span></summary><div className="sentiment-schedule"><div><small>News feed · last attempt</small><b>{health?.news_ok===true?'Received':health?.news_ok===false?'Failed':'Not checked'}</b></div><div><small>Configured model</small><b>{timing?.configured_model||'—'}</b></div><div><small>Last failed attempt</small><b>{health?.state==='FAILED'?new Date(health.attempted_at).toLocaleString():'—'}</b></div></div></details>
  {running&&<div className="sentiment-progress" role="status"><b>{name} analysis in progress</b><progress aria-label="Analysis progress"/><small>Fetching headlines, analyzing and validating response. Temporary provider 503 errors may be retried.</small></div>}
  {(error||health?.message)&&<div className="sentiment-error" role="status">{error||health.message}{data&&<small>Showing the last successful analysis.</small>}</div>}
  <div className="sentiment-body"><svg viewBox="0 0 300 180" aria-label="Sentiment gauge"><defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs><path d="M 40 130 A 110 110 0 0 1 260 130" fill="none" stroke={`url(#${gradient})`} strokeWidth="17" strokeLinecap="round"/>{Number.isFinite(score)&&<><line x1="150" y1="130" x2={150+98*Math.cos(angle)} y2={130+98*Math.sin(angle)} stroke="white" strokeWidth="3"/><circle cx="150" cy="130" r="6" fill="#8b7aff"/></>}<text x="150" y="115" fill="white" textAnchor="middle" fontSize="24">{score??'—'}</text><text x="150" y="153" fill="#aaa" textAnchor="middle" fontSize="11">SCORE −100 TO +100</text><text x="40" y="172" fill="#e45560" fontSize="11">Bearish</text><text x="260" y="172" fill="#10b981" fontSize="11" textAnchor="end">Bullish</text></svg><div><small>AI SYNTHESIS · {total} HEADLINES</small><h2>{data?(score>20?'BULLISH':score< -20?'BEARISH':'NEUTRAL / BALANCED'):'NOT ANALYZED'}</h2><div className="sentiment-labels">{['bullish','neutral','bearish'].map(k=><span key={k}>{k} {total?Math.round(data.counts[k]/total*100)+'%':'—'}</span>)}</div><div className="sentiment-bar">{total>0&&['bullish','neutral','bearish'].map((k,i)=><div key={k} style={{width:100*data.counts[k]/total+'%',background:['#10b981','#888','#ef476f'][i]}}/>)}</div><GaugePerformance frame="Fundamental" score={headlinesEligible?score:null} result={stats?.Fundamental} error={statsError}/>
  <p>{data?.summary||'Run analysis to assess recent headlines. No fabricated sentiment.'}</p><small>{data?.created_at?new Date(data.created_at).toLocaleString()+(data.stale?' · STALE':''):'5-minute request cooldown'} · {data?.model||'No model result yet'} · Headline research only</small></div></div>
 
  <div className="sentiment-details">
- <button type="button" className="sentiment-details-toggle" aria-expanded={expanded} aria-controls={detailsId} onClick={()=>setExpanded(v=>!v)}>
+ <button type="button" className="sentiment-details-toggle" aria-expanded={expanded} aria-controls={detailsId} onClick={()=>setExpanded(!expanded)}>
  <span><b>News &amp; analysis details</b><small>{total} headlines · Drivers &amp; Risks · Central Bank Stance</small></span><span className="sentiment-details-action">{expanded?'Collapse':'Expand'} <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" className={expanded?'expanded':''}><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
  </button>
  <div id={detailsId} hidden={!expanded} className="sentiment-details-content">
@@ -190,9 +192,9 @@ function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastB
  </div></div>
  </>;
  return <section className="panel sentiment" id={signalsPage?'signals-'+provider:undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>{name} <small>Market sentiment</small></h2><small>Gold / US Dollar</small></div></div>
- <SignalDisclosure enabled={signalsPage} anchor={'signals-'+provider} title={name+' technical analysis and news'} summary={monitor?.data?.status?.replaceAll("_"," ")||status}>
+ <SignalDisclosure enabled={signalsPage} storageKey={provider+'/main'} anchor={'signals-'+provider} title={name+' technical analysis and news'} summary={monitor?.data?.status?.replaceAll("_"," ")||status}>
  {signalsPage?<ProviderTimeframes compact provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>:null}
- {signalsPage?<details className="signals-disclosure">
+ {signalsPage?<details className="signals-disclosure" open={headlineOpen} onToggle={e=>setHeadlineOpen(e.currentTarget.open)}>
   <summary>Headline analysis{Number.isFinite(score)?' · Score '+score:''}</summary>
   {headlineAnalysis}
  </details>:headlineAnalysis}

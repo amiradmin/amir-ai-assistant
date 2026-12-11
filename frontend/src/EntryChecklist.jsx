@@ -1,4 +1,4 @@
-import SignalDisclosure from "./SignalDisclosure.jsx";
+import SignalDisclosure,{useDisclosurePreference} from "./SignalDisclosure.jsx";
 import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
 import { STATUS_LABEL, positionSize, manualRiskMetrics, manualEntryZone, minimumTradeRisk } from './manualSetup.js';
@@ -100,6 +100,7 @@ function manualRequestId() {
 }
 
 function ManualOrderFields({ quote, issue }) {
+  const [riskDetailsOpen,setRiskDetailsOpen]=useDisclosurePreference('entry/manual-risk',true);
   const [id, setId] = useState(manualRequestId);
   const [direction, setDirection] = useState('');
   const [volumeOverride, setVolumeOverride] = useState(null);
@@ -156,7 +157,7 @@ function ManualOrderFields({ quote, issue }) {
       <label>Risk % <input type="number" min="0" max={maxRisk} step="any" value={risk}
         onChange={event => setRisk(event.target.value)}/></label>
     </div>
-    <details open><summary>Detailed risk calculations</summary>
+    <details open={riskDetailsOpen} onToggle={e=>setRiskDetailsOpen(e.currentTarget.open)}><summary>Detailed risk calculations</summary>
     <div className="entry-alignment" aria-label="Live manual order risk">
       <h4>Live position risk</h4>
       <dl>
@@ -197,7 +198,7 @@ function ManualOrderFields({ quote, issue }) {
 
 function Mt5Order({ provider, data, newsBlock }) {
   const [mode, setMode] = useState('advanced');
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useDisclosurePreference('entry/mt5');
   const [quote, setQuote] = useState(null);
   const [issue, setIssue] = useState('');
 
@@ -223,7 +224,7 @@ function Mt5Order({ provider, data, newsBlock }) {
     return () => { controller.abort(); clearInterval(timer); };
   }, [open]);
 
-  return <details className="entry-order mt5-entry" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="entry-order mt5-entry" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Open position in MT5</strong></summary>
     <div className="manual-buttons mt5-order-values" role="group" aria-label="Entry mode">
       <button type="button" aria-pressed={mode === 'advanced'} onClick={() => setMode('advanced')}>Manual Entry</button>
@@ -296,11 +297,11 @@ export function EntryChecklist({ monitors, release }) {
         {detail.map(message => <dd key={message}>{message}</dd>)}
       </div>
     </dl>
-    <SignalDisclosure title="Latest score alignment"><Alignment alignment={data?.alignment}/></SignalDisclosure>
+    <SignalDisclosure storageKey="entry/alignment" title="Latest score alignment"><Alignment alignment={data?.alignment}/></SignalDisclosure>
     {newsBlock&&<p role="status">{newsBlock}</p>}
-    <SignalDisclosure title="Post-release details"><ReleaseCheck release={release} newsBlock={newsBlock}/></SignalDisclosure>
+    <SignalDisclosure storageKey="entry/release" title="Post-release details"><ReleaseCheck release={release} newsBlock={newsBlock}/></SignalDisclosure>
     <Mt5Order provider={provider} data={data} newsBlock={newsBlock}/>
-    <SignalDisclosure title="Entry instructions"><ol>
+    <SignalDisclosure storageKey="entry/instructions" title="Entry instructions"><ol>
       <li><strong>Wait for M15 confirmation.</strong> Look for a close beyond the breakout level, a later retest, and a subsequent close in the setup direction. If the setup is missed, expired, or invalidated, wait for a new one.</li>
       <li><strong>Check the entry zone.</strong> After confirmation, check that the live Ask for a buy or Bid for a sell is inside the zone.</li>
       <li><strong>Review news, costs, and risk.</strong> Check the high-impact USD countdown and any Fed hold. Review the cost-adjusted reward to TP1. Size the order from the stop distance and your planned maximum loss. Skip the setup if the minimum lot exceeds that budget.</li>
