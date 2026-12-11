@@ -4,6 +4,7 @@ import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
+import TimeframeForecast,{useForecastBars} from './TimeframeForecast.jsx';
 import {GaugePerformance,useGaugePerformance} from './GaugePerformance.jsx';
 const FRAME_MINUTES=FRAMES;
 
@@ -50,7 +51,7 @@ function ProviderTradeBias({provider, report, now, unavailable, showLevel}){
   <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable} showLevel={showLevel}/>
  </div>;
 }
-function TimeframeGauge({tf,assessment,now,stats,statsError}){
+function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,createdAt}){
  const gradient=useId();
  const score=assessment?.score;
  const valid=Number.isInteger(score)&&score>=-100&&score<=100;
@@ -69,6 +70,7 @@ function TimeframeGauge({tf,assessment,now,stats,statsError}){
   </svg>
   <strong>{label}</strong>
   <GaugePerformance frame={tf} score={valid&&!stale&&!assessment.provisional?score:null} result={stats} error={statsError}/>
+  <TimeframeForecast tf={tf} assessment={assessment} evidence={evidence} bars={bars} stats={stats} now={now} createdAt={createdAt}/>
   <p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
  </article>;
@@ -83,7 +85,7 @@ function formatUpdateAge(timestamp, now) {
  const days = Math.floor(minutes / 1440);
  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
-function ProviderTimeframes({provider,now,monitor,stats,statsError}){
+function ProviderTimeframes({provider,now,monitor,stats,statsError,forecastBars}){
  const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
  const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null),savedReportAt=useRef(null);
  const endpoint='/api/'+provider+'/skills',name=LABELS[provider];
@@ -127,10 +129,10 @@ function ProviderTimeframes({provider,now,monitor,stats,statsError}){
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
  <ProviderTradeBias provider={provider} report={report} now={now} showLevel={!monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
  {monitor && <TradeSetup monitor={monitor}/>}
- <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError}/>)}</div>
+ <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError} evidence={report?.evidence?.technical?.[tf]} bars={forecastBars?.[tf]} createdAt={report?.created_at}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
-function SentimentPanel({provider,signalsPage,monitor,stats,statsError}){
+function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastBars}){
  const name=LABELS[provider];
  const gradient=useId();
  const detailsId=useId();
@@ -182,18 +184,19 @@ function SentimentPanel({provider,signalsPage,monitor,stats,statsError}){
  </div></div>
  </>;
  return <section className="panel sentiment" id={signalsPage?'signals-'+provider:undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>{name} <small>Market sentiment</small></h2><small>Gold / US Dollar</small></div></div>
- {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError}/>:null}
+ {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>:null}
  {signalsPage?<details className="signals-disclosure">
   <summary>Headline analysis{Number.isFinite(score)?' · Score '+score:''}</summary>
   {headlineAnalysis}
  </details>:headlineAnalysis}
- {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError}/>}
+ {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>}
  </section>;
 }
 
 export default function Sentiment({signalsPage=false,monitors}){
  const {stats,statsError}=useGaugePerformance();
+ const forecastBars=useForecastBars();
  return <><ConsensusPanel signalsPage={signalsPage} stats={stats} statsError={statsError}/>
   {PROVIDERS.map(provider=><SentimentPanel key={provider} provider={provider} signalsPage={signalsPage}
-   monitor={monitors?.[provider]} stats={stats?.providers?.[provider]} statsError={statsError}/>)}</>;
+   monitor={monitors?.[provider]} stats={stats?.providers?.[provider]} statsError={statsError} forecastBars={forecastBars}/>)}</>;
 }

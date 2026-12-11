@@ -92,9 +92,18 @@ def observations(reports, candles, horizons, now, minimum_providers=2):
             if not all(at in candles for at in opens):
                 continue
             entry, exit_ = candles[start][0], candles[end - CANDLE_SECONDS][1]
-            samples[frame].append((bucket(score), (exit_ > entry) - (exit_ < entry)))
+            if entry <= 0 or exit_ <= 0:
+                continue
+            samples[frame].append((bucket(score), (exit_ > entry) - (exit_ < entry), 100 * (exit_ / entry - 1)))
             next_window[frame] = end
     return samples
+
+
+def percentile(values, fraction):
+    ordered = sorted(values)
+    index = fraction * (len(ordered) - 1)
+    lo, hi = floor(index), ceil(index)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (index - lo)
 
 
 def summarize(samples):
@@ -102,12 +111,14 @@ def summarize(samples):
     calibration, holdout = samples[:split], samples[split:]
     probabilities = {}
     for category in BUCKETS:
-        outcomes = [move for label, move in calibration if label == category]
+        outcomes = [move for label, move, _ in calibration if label == category]
+        returns = [change for label, _, change in calibration if label == category]
         probabilities[category] = {
             "samples": len(outcomes),
             "up": 100 * outcomes.count(1) / len(outcomes) if len(outcomes) >= MIN_SAMPLES else None,
+            "return_percentiles": {key: percentile(returns, fraction) for key, fraction in (("p10", .1), ("p50", .5), ("p90", .9))} if len(returns) >= MIN_SAMPLES else None,
         }
-    calls = [(label, move) for label, move in holdout if label != "neutral"]
+    calls = [(label, move) for label, move, _ in holdout if label != "neutral"]
     correct = sum(move == (1 if label == "bullish" else -1) for label, move in calls)
     return {
         "probabilities": probabilities,
@@ -157,11 +168,11 @@ def calculate(conn, now):
 @api_view(["GET"])
 def performance(request):
     try:
-        result = cache.get("gauge-performance-v2")
+        result = cache.get("gauge-performance-v3")
         if result is None:
             with connection() as conn:
                 result = calculate(conn, datetime.now(timezone.utc))
-            cache.set("gauge-performance-v2", result, 300)
+            cache.set("gauge-performance-v3", result, 300)
     except Error:
         LOG.exception("Could not calculate gauge performance")
         return Response({"detail": "Historical gauge performance is unavailable"}, status=503)
