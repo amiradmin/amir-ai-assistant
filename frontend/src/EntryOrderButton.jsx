@@ -25,9 +25,9 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   const [reviewed, setReviewed] = useState(null);
   const [reviewing, setReviewing] = useState(false);
   const manual = provider === 'manual';
-  const reviewKey = JSON.stringify([setup.id, setup.direction, volume, stop, target, risk]);
+  const reviewKey = JSON.stringify([setup?.id, setup?.direction, volume, stop, target, risk]);
   const reviewedQuote = reviewed?.key === reviewKey ? reviewed.quote : null;
-  const reviewValid = !manual || Boolean(reviewedQuote && quote &&
+  const reviewValid = !manual || Boolean(setup && reviewedQuote && quote &&
     Number.isFinite(reviewedQuote.entry_tolerance) &&
     Math.abs((setup.direction === 'BUY' ? quote.ask : quote.bid) -
       (setup.direction === 'BUY' ? reviewedQuote.ask : reviewedQuote.bid)) <= reviewedQuote.entry_tolerance &&
@@ -35,7 +35,7 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
     Date.now() / 1000 - reviewedQuote.quote_at <= 30);
 
   async function reviewLatestQuote() {
-    if (reviewing || busy || command || !orderValid || !ready) return;
+    if (!setup || reviewing || busy || command || !orderValid || !ready) return;
     setReviewing(true);
     setReviewed(null);
     setMessage('');
@@ -90,7 +90,7 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }, [id, waiting]);
 
   async function submit() {
-    if (eaProblem || !ready || busy || command || !orderValid || !reviewValid || risk <= 0 || risk > maxRisk) return;
+    if (!setup || eaProblem || !ready || busy || command || !orderValid || !reviewValid || risk <= 0 || risk > maxRisk) return;
     const orderQuote = manual ? reviewedQuote : quote;
     const summary = [
       `${setup.direction} ${setup.symbol}`, `Volume ${volume} lots`, `Stop Loss ${stop}`, `Take Profit ${target}`, `Risk budget ${risk}%`,
@@ -123,11 +123,11 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }
 
   return <div className="manual-buttons">
-    {manual && !command && <button type="button" disabled={reviewing || busy || !ready || !orderValid || risk <= 0 || risk > maxRisk}
+    {manual && !command && <button type="button" disabled={!setup || reviewing || busy || !ready || !orderValid || risk <= 0 || risk > maxRisk}
       onClick={reviewLatestQuote}>{reviewing ? 'Reviewing…' : 'Review latest quote'}</button>}
     {manual && reviewedQuote && <span>Reviewed Bid {reviewedQuote.bid} · Ask {reviewedQuote.ask}</span>}
     {manual && !reviewValid && !command && <span>Review the latest quote before submitting.</span>}
-    <button type="button" disabled={Boolean(eaProblem) || !ready || !orderValid || !reviewValid || reviewing || risk <= 0 || risk > maxRisk || busy || !!command}
+    <button type="button" disabled={!setup || Boolean(eaProblem) || !ready || !orderValid || !reviewValid || reviewing || risk <= 0 || risk > maxRisk || busy || !!command}
       onClick={submit}>{busy ? 'Submitting…' : 'Open position via AmirCommandEA'}</button>
     {onNewOrder && ['FILLED', 'REJECTED', 'EXPIRED'].includes(command?.state) &&
       <button type="button" onClick={onNewOrder}>New manual order</button>}
