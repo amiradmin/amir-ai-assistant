@@ -5,6 +5,7 @@ import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
 import TimeframeForecast,{useForecastBars} from './TimeframeForecast.jsx';
+import PredictionVsActualChart from './PredictionVsActualChart.jsx';
 import {GaugePerformance,useGaugePerformance} from './GaugePerformance.jsx';
 const FRAME_MINUTES=FRAMES;
 
@@ -71,6 +72,7 @@ function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,create
   <strong>{label}</strong>
   <GaugePerformance frame={tf} score={valid&&!stale&&!assessment.provisional?score:null} result={stats} error={statsError}/>
   <TimeframeForecast tf={tf} assessment={assessment} evidence={evidence} bars={bars} stats={stats} now={now} createdAt={createdAt}/>
+  <PredictionVsActualChart tf={tf} points={stats?.series} error={statsError}/>
   <p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
  </article>;

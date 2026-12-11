@@ -1,6 +1,6 @@
 """Historical performance of saved XAUUSD provider and consensus gauges."""
 from datetime import datetime, timedelta, timezone
-from math import ceil, floor
+from math import ceil, floor, isfinite
 import logging
 
 from django.core.cache import cache
@@ -128,6 +128,54 @@ def summarize(samples):
     }
 
 
+def comparison_series(reports, candles, frame, now):
+    """Walk-forward reconstruction: only matured earlier windows calibrate each forecast.
+    Reference is the report's verified close, never the future window's opening price.
+    """
+    horizon = HORIZONS[frame] * 60
+    history = {category: [] for category in BUCKETS}
+    pending = []
+    points = []
+    next_start = 0
+    for created, provider, report in reports:
+        if created > now:
+            break
+        while pending and pending[0][0] <= created:
+            _, category, change = pending.pop(0)
+            history[category].append(change)
+        score = historical_score({provider: (created, report)}, frame, created, 1)
+        if score is None:
+            continue
+        assessment = report["timeframes"][frame]
+        as_of = stamp(assessment.get("as_of"))
+        reference = (report.get("reference_closes") or {}).get(frame)
+        if not isinstance(reference, (int, float)) or not isfinite(reference) or reference <= 0 or as_of is None:
+            continue
+        anchor = candles.get(int(as_of) - CANDLE_SECONDS)
+        if not anchor or abs(anchor[1] - reference) > .00001:
+            continue
+        start = ceil(created / CANDLE_SECONDS) * CANDLE_SECONDS
+        end = start + horizon
+        if start < next_start or end > now:
+            continue
+        if not all(at in candles for at in range(start, end, CANDLE_SECONDS)):
+            continue
+        actual = candles[end - CANDLE_SECONDS][1]
+        if not isfinite(actual) or actual <= 0:
+            continue
+        category = bucket(score)
+        prior = history[category]
+        if len(prior) >= MIN_SAMPLES:
+            predicted = reference * (1 + percentile(prior, .5) / 100)
+            points.append({"created_at": datetime.fromtimestamp(created, timezone.utc).isoformat(),
+                           "target_at": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+                           "predicted_close": round(predicted, 6), "actual_close": actual,
+                           "reference_close": reference, "score": score, "samples": len(prior)})
+        pending.append((end, category, 100 * (actual / reference - 1)))
+        next_start = end
+    return points[-40:]
+
+
 def calculate(conn, now):
     since = now - timedelta(days=LOOKBACK_DAYS)
     reports = {"fundamental": [], "technical": []}
@@ -138,7 +186,9 @@ def calculate(conn, now):
                 "jsonb_build_object('score',payload->'score','headlines',payload->'headlines')"
                 if key == "fundamental" else
                 "jsonb_build_object('timeframes',payload->'timeframes',"
-                "'h4_policy',payload#>'{evidence,technical,H4,continuity_policy}')"
+                "'h4_policy',payload#>'{evidence,technical,H4,continuity_policy}',"
+                "'reference_closes',jsonb_build_object('M15',payload#>'{evidence,technical,M15,close}',"
+                "'H1',payload#>'{evidence,technical,H1,close}','H4',payload#>'{evidence,technical,H4,close}'))"
             )
             rows = conn.execute(f"SELECT created_at,{fields} FROM {table} WHERE created_at BETWEEN %s AND %s",
                                 (since, now))
@@ -161,6 +211,9 @@ def calculate(conn, now):
             own_reports = [record for record in saved if record[1] == provider]
             own_data = observations(own_reports, candles, horizons, now.timestamp(), minimum_providers=1)
             providers[provider].update({frame: summarize(samples) for frame, samples in own_data.items()})
+            if key == "technical":
+                for frame in horizons:
+                    providers[provider][frame]["series"] = comparison_series(own_reports, candles, frame, now.timestamp())
     return {"frames": frames, "providers": providers,
             "lookback_days": LOOKBACK_DAYS, "minimum_samples": MIN_SAMPLES}
 
@@ -168,11 +221,11 @@ def calculate(conn, now):
 @api_view(["GET"])
 def performance(request):
     try:
-        result = cache.get("gauge-performance-v3")
+        result = cache.get("gauge-performance-v4")
         if result is None:
             with connection() as conn:
                 result = calculate(conn, datetime.now(timezone.utc))
-            cache.set("gauge-performance-v3", result, 300)
+            cache.set("gauge-performance-v4", result, 300)
     except Error:
         LOG.exception("Could not calculate gauge performance")
         return Response({"detail": "Historical gauge performance is unavailable"}, status=503)

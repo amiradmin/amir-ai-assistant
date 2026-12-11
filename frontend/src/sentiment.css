@@ -36,3 +36,5 @@
 .gauge-performance dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
 
 .timeframe-forecast{border-top:1px solid #303640;margin-top:4px;padding-top:10px;display:grid;gap:6px;min-width:0}.timeframe-forecast svg{width:100%;max-height:none}.timeframe-forecast small{line-height:1.45}.forecast-values{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;font-size:11px;color:#b5c2d2}.timeframe-forecast .heading{gap:5px;flex-wrap:wrap}
+
+.prediction-compare{border-top:1px solid #303640;margin-top:8px;padding-top:10px;display:grid;gap:6px;min-width:0}.prediction-compare svg{width:100%;max-height:none}.prediction-compare small{line-height:1.45}.prediction-compare select{max-width:100%;width:100%}
