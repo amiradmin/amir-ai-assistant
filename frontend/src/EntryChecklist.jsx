@@ -248,8 +248,85 @@ function ManualOrderFields({ quote, issue, quick, data }) {
   </>;
 }
 
+function EasyTradeFields({ quote, issue, data, newsBlock, active }) {
+  const [risk, setRisk] = useState(0.5);
+  const [direction, setDirection] = useState('');
+  const [id, setId] = useState(manualRequestId);
+  const [prepared, setPrepared] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const setup = data?.setup;
+  const maxRisk = quote?.max_risk_percent ?? 0.5;
+  const capital = Math.min(quote?.balance ?? NaN, quote?.equity ?? NaN);
+  const money = n => Number.isFinite(n) ? n.toFixed(2) + ' ' + (quote?.currency ?? '') : '—';
+  const stopFor = side => data?.status === 'ENTRY_CONFIRMED' && !newsBlock &&
+    setup?.direction === side && Number.isFinite(setup?.expires_at) && setup.expires_at > Date.now()/1000 &&
+    Number.isFinite(setup?.levels?.stop) && setup.levels.stop > 0 ? setup.levels.stop : null;
+  const stop = stopFor(direction);
+  const current = prepared && prepared.setupId === setup?.id && prepared.direction === direction &&
+    prepared.stop === stop && prepared.risk === risk ? prepared : null;
+  const liveMetrics = current && manualRiskMetrics({quote, direction, volume:current.volume, stop:current.stop, target:current.target,risk});
+  const affordability = stop === null ? null : minimumTradeRisk(quote,direction,stop,risk);
+  async function prepare(side) {
+    if (pending || prepared) return;
+    setDirection(side); setError('');
+    const structural = stopFor(side);
+    if (structural === null) {setError('No current confirmed '+side+' setup with a structural stop. Wait or use Quick Trade with your own stop.');return;}
+    setPending(true);
+    try {
+      const response = await fetch('/api/manual-entry/quote',{cache:'no-store'});
+      const fresh = await response.json();
+      if (!response.ok) throw new Error(fresh.detail || 'MT5 quote unavailable.');
+      const order = calculateQuickOrder(fresh,side,structural,risk,1.5);
+      if (!order) {
+        const minimum = minimumTradeRisk(fresh,side,structural,risk);
+        throw new Error(minimum && !minimum.affordable ? 'Minimum lot requires '+minimum.minRisk.toFixed(2)+'% risk. No order fits your selected budget.' : 'The latest quote cannot support this structural stop and target.');
+      }
+      setPrepared({ ...order, quote:fresh, direction:side, stop:structural, risk, setupId:setup.id });
+    } catch (e) {setError(e.message || 'Could not prepare order.');}
+    finally {setPending(false);}
+  }
+  return <div className="quick-trade">
+    <p>Choose a maximum loss budget, then Buy or Sell. Only a confirmed matching setup supplies the automatic stop. Nothing is sent until you confirm.</p>
+    <div className="entry-alignment"><dl>
+      <div><dt>Account balance</dt><dd>{money(quote?.balance)}</dd></div>
+      <div><dt>Maximum loss budget</dt><dd>{money(capital*risk/100)}</dd></div>
+      <div><dt>Live Bid / Ask</dt><dd>{quote ? fieldNumber(quote.bid)+' / '+fieldNumber(quote.ask) : '—'}</dd></div>
+    </dl></div>
+    <h4>Maximum risk</h4>
+    <div className="manual-buttons" role="group" aria-label="Easy Trade risk">
+      {[0.25,0.5,0.75,1].filter(r=>r<=maxRisk).map(r=><button type="button" key={r} disabled={pending || !!prepared} aria-pressed={risk===r}
+        onClick={()=>{setRisk(r);setError('');}}>{r}% · {money(capital*r/100)}</button>)}
+    </div>
+    <p>{issue || newsBlock || (stopFor('BUY') !== null ? 'Confirmed BUY structural stop available.' : stopFor('SELL') !== null ? 'Confirmed SELL structural stop available.' : 'No confirmed structural stop available. Easy Trade will not invent one.')}</p>
+    <div className="manual-buttons" role="group" aria-label="Prepare trade direction">
+      {['SELL','BUY'].map(side=><button type="button" key={side} className={side==='BUY'?'green':'red'}
+        disabled={!active || !quote || pending || !!prepared || risk>maxRisk} onClick={()=>prepare(side)}>{side==='BUY'?'↑ BUY':'↓ SELL'}</button>)}
+    </div>
+    {pending && <p role="status">Checking latest quote and calculating order…</p>}
+    {error && <p role="alert" className="red">{error}</p>}
+    {affordability && !affordability.affordable && <p className="red">Minimum estimated loss {money(affordability.loss)} ({affordability.minRisk.toFixed(2)}%). Selected budget {money(affordability.budget)}.</p>}
+    {prepared && <div className="entry-alignment">
+      <h4>Review prepared {prepared.direction} order</h4><dl>
+        <div><dt>Volume</dt><dd>{prepared.volume} lots</dd></div>
+        <div><dt>Stop Loss</dt><dd>{fieldNumber(prepared.stop)}</dd></div>
+        <div><dt>Take Profit (1:1.5 before costs)</dt><dd>{fieldNumber(prepared.target)}</dd></div>
+        <div><dt>Estimated maximum loss</dt><dd>{money(prepared.metrics.loss)}</dd></div>
+        <div><dt>Estimated net profit</dt><dd>{money(prepared.metrics.profit)}</dd></div>
+      </dl>
+      {!current && <p className="red">Setup changed or expired. Do not submit this review.</p>}
+      <EntryOrderButton key={id} provider="manual" setup={{id,symbol:prepared.quote.symbol || 'XAUUSD_l',direction:prepared.direction}}
+        ready={Boolean(active && current && quote)} orderValid={Boolean(liveMetrics && !liveMetrics.issue)}
+        volume={prepared.volume} stop={prepared.stop} target={prepared.target} risk={prepared.risk} maxRisk={maxRisk}
+        quote={quote} initialReviewedQuote={prepared.quote} easy
+        onNewOrder={()=>{setId(manualRequestId());setPrepared(null);setDirection('');setError('');}}
+        onCancelReview={()=>{setPrepared(null);setDirection('');setError('');}}/>
+    </div>}
+  </div>;
+}
+
 function Mt5Order({ provider, data, newsBlock }) {
-  const [mode, setMode] = useState('quick');
+  const [mode, setMode] = useState('easy');
   const [open, setOpen] = useState(false);
   const [quote, setQuote] = useState(null);
   const [issue, setIssue] = useState('');
@@ -279,12 +356,14 @@ function Mt5Order({ provider, data, newsBlock }) {
   return <details className="entry-order mt5-entry" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Open position in MT5</strong></summary>
     <div className="manual-buttons mt5-order-values" role="group" aria-label="Entry mode">
+      <button type="button" aria-pressed={mode === 'easy'} onClick={() => setMode('easy')}>Easy Trade</button>
       <button type="button" aria-pressed={mode === 'quick'} onClick={() => setMode('quick')}>Quick Trade</button>
       <button type="button" aria-pressed={mode === 'advanced'} onClick={() => setMode('advanced')}>Advanced manual entry</button>
       <button type="button" aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>AI setup</button>
     </div>
     <div hidden={mode !== 'ai'}><OrderFields key={provider} provider={provider} data={data} newsBlock={newsBlock} quote={quote}/></div>
-    <div hidden={mode === 'ai'}><ManualOrderFields quote={quote} issue={issue} quick={mode === 'quick'} data={data}/></div>
+    <div hidden={mode !== 'easy'}><EasyTradeFields quote={quote} issue={issue} data={data} newsBlock={newsBlock} active={mode === 'easy' && open}/></div>
+    <div hidden={mode !== 'quick' && mode !== 'advanced'}><ManualOrderFields quote={quote} issue={issue} quick={mode === 'quick'} data={data}/></div>
   </details>;
 }
 
