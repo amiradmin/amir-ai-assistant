@@ -10,7 +10,7 @@ const STATE = {
   UNKNOWN: 'Check MT5 Trade and History before attempting another entry.',
 };
 
-export function EntryOrderButton({ provider, setup, ready, orderValid, volume, stop, target, risk, maxRisk = 0.5, quote, onNewOrder }) {
+export function EntryOrderButton({ provider, setup, ready, orderValid, volume, stop, target, risk, maxRisk = 0.5, quote, onNewOrder, calculateReview, onPrepared }) {
   const [readiness, setReadiness] = useState(null);
   const mode = readiness?.mode;
   const enabled = readiness?.enabled === true;
@@ -50,9 +50,12 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
       const response = await fetch('/api/manual-entry/quote', { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? 'MT5 quote unavailable.');
-      const metrics = manualRiskMetrics({ quote: data, direction: setup.direction, volume, stop, target, risk });
+      const calculated = calculateReview ? calculateReview(data) : { volume, target };
+      if (!calculated) throw new Error('No valid position fits the latest quote and selected risk. Review your trade setup.');
+      const metrics = manualRiskMetrics({ quote: data, direction: setup.direction, volume: calculated.volume, stop, target: calculated.target, risk });
       if (!metrics || metrics.issue) throw new Error(metrics?.issue || 'Fresh quote cannot validate the order.');
-      setReviewed({ key: reviewKey, quote: data });
+      if (onPrepared) onPrepared(calculated);
+      setReviewed({ key: JSON.stringify([setup.id, setup.direction, calculated.volume, stop, calculated.target, risk]), quote: data });
     } catch (error) {
       setMessage(error.message || 'MT5 quote unavailable.');
     } finally {
@@ -134,9 +137,9 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
 
   return <div className="manual-buttons">
     {manual && !command && <button type="button" disabled={!setup || reviewing || busy || !ready || !orderValid || risk <= 0 || risk > maxRisk}
-      onClick={reviewLatestQuote}>{reviewing ? 'Reviewing…' : 'Review latest quote'}</button>}
+      onClick={reviewLatestQuote}>{reviewing ? 'Reviewing…' : calculateReview ? 'Calculate and review quote' : 'Review latest quote'}</button>}
     {manual && reviewedQuote && <span>Reviewed Bid {reviewedQuote.bid} · Ask {reviewedQuote.ask}{zone && ' · Allowed entry ' + zone.map(n => n.toFixed(2)).join('–')}</span>}
-    {manual && !reviewValid && !command && <span>Review the latest quote before submitting.</span>}
+    {manual && !reviewValid && !command && orderValid && <span>Review the latest quote before submitting.</span>}
     <button type="button" disabled={!setup || Boolean(eaProblem) || !ready || !orderValid || !reviewValid || reviewing || risk <= 0 || risk > maxRisk || busy || !!command}
       onClick={submit}>{busy ? 'Submitting…' : 'Open position via AmirCommandEA'}</button>
     {onNewOrder && ['FILLED', 'REJECTED', 'EXPIRED'].includes(command?.state) &&

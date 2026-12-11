@@ -102,3 +102,32 @@ export function manualRiskMetrics({ quote, direction, volume, stop, target, risk
   else if (loss > budget) issue = 'Selected volume exceeds the live risk budget.';
   return { entry, loss, profit, budget, actualRisk, maxStopDistance, issue };
 }
+
+export function minimumTradeRisk(quote, direction, stop, risk) {
+  const zone = manualEntryZone(quote, direction);
+  if (!zone) return null;
+  const capital = Math.min(quote.balance, quote.equity);
+  const { tick_size: tick, tick_value_loss: value, volume_min: volume, cost, entry_tolerance: adverse, max_risk_percent: cap } = quote;
+  const entry = direction === 'BUY' ? quote.ask : quote.bid;
+  if (![capital,tick,value,volume,cap,risk,stop].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isFinite(cost) || cost < 0 || (direction === 'BUY' ? stop >= quote.bid : stop <= quote.ask)) return null;
+  const loss = Math.ceil((Math.max(...zone.map(edge => Math.abs(edge-stop)))+cost)/tick)*value*volume;
+  const budget = capital*risk/100;
+  const minRisk = loss/capital*100;
+  const maxDistance = Math.max(0, Math.floor(budget/(value*volume))*tick-cost-adverse);
+  return { loss, budget, minRisk, maxDistance, volume, exceedsCap: loss > capital*cap/100, affordable: loss <= budget };
+}
+
+export function calculateQuickOrder(quote, direction, stop, risk, rr) {
+  const zone = manualEntryZone(quote, direction);
+  if (!zone || !Number.isFinite(rr) || rr <= 0 || !minimumTradeRisk(quote,direction,stop,risk)) return null;
+  const entry = direction === 'BUY' ? quote.ask : quote.bid;
+  const sign = direction === 'BUY' ? 1 : -1;
+  const raw = entry + sign * rr * Math.abs(entry-stop);
+  const tick = quote.tick_size;
+  const target = Number(((sign === 1 ? Math.ceil(raw/tick) : Math.floor(raw/tick))*tick).toFixed(8));
+  const volume = positionSize({balance: Math.min(quote.balance,quote.equity),risk,currency:quote.currency,spec:quote,levels:{zone,stop,cost:quote.cost}});
+  if (volume === null) return null;
+  const metrics = manualRiskMetrics({quote,direction,volume,stop,target,risk});
+  return metrics && !metrics.issue ? {volume,target,metrics} : null;
+}

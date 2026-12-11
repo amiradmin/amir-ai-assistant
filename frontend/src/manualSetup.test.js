@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chartLevels, newEvents, positionSize, manualRiskMetrics, manualEntryZone } from './manualSetup.js';
+import { chartLevels, newEvents, positionSize, manualRiskMetrics, manualEntryZone, minimumTradeRisk, calculateQuickOrder } from './manualSetup.js';
 
 test('alerts are keyed by setup and transition, ignoring old history', () => {
   const events = [{ status: 'WAIT_FOR_RETEST', at: 1 }, { status: 'ENTRY_CONFIRMED', at: 3 }];
@@ -58,4 +58,16 @@ test('manual entry range allows bounded favorable moves without increasing adver
   assert.equal(manualRiskMetrics({ ...manualOrder, quote }).loss, 2.5);
   assert.match(manualRiskMetrics({ ...manualOrder, quote, stop: 99.5 }).issue, /bracket/);
   assert.equal(manualEntryZone(null, 'BUY'), null);
+});
+
+test('quick trade explains minimum lot risk even when sizing is impossible', () => {
+  const m = minimumTradeRisk(manualQuote, 'BUY', 98, 0.1);
+  assert.equal(m.loss, 2.5);
+  assert.equal(m.affordable, false);
+  assert.equal(m.exceedsCap, false);
+  assert.equal(calculateQuickOrder(manualQuote, 'BUY', 98, 0.1, 1.5), null);
+  const order = calculateQuickOrder(manualQuote, 'BUY', 98, 0.5, 1.5);
+  assert.equal(order.volume, 0.01);
+  assert.equal(order.target, 103);
+  assert.equal(order.metrics.issue, '');
 });
