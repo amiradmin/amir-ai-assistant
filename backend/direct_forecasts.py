@@ -11,7 +11,7 @@ from assistant.gemini.forecast import recent_features, HORIZONS
 from . import recovery
 
 PROVIDERS = ("gemini", "groq", "cloudflare")
-ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "lstm", "gru", "ensemble")
+ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "lstm", "gru", "arima", "ensemble")
 STEP = 900
 
 def utc(epoch):

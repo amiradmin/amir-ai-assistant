@@ -7,6 +7,7 @@ from assistant.timescale_store import connection
 from assistant.forecast_models import features, training_examples, fit_predict, ensemble_weights, MODELS, AI, HORIZONS
 
 from assistant.forecast_cache import train_cached, sequence, NEURAL
+from assistant.arima_forecast import contiguous_closes, forecast_arima, MIN_BARS
 
 LOG=logging.getLogger(__name__)
 
@@ -69,6 +70,35 @@ def cycle(conn, now):
         insert(conn,"ensemble",frame,origin,target,reference,blend,"adaptive-ai-v1",
                {"weights":weights,"shared_samples":len(errors),"method":"equal" if len(errors)<30 else "shrunk_inverse_mae"})
     conn.commit()
+    # ARIMA fits once per eligible origin, before heavier neural training.
+    missing=[frame for frame,horizon in HORIZONS.items()
+             if ("arima",frame) not in existing and datetime.now(timezone.utc)<origin+timedelta(seconds=horizon)]
+    if missing:
+        closes=contiguous_closes(rows,cutoff,reference)
+        def arima_status(frame,payload):
+            with connection() as status_conn:
+                status_conn.execute("""INSERT INTO ai_model_training_status(model,frame,updated_at,payload)
+                    VALUES('arima',%s,clock_timestamp(),%s) ON CONFLICT(model,frame)
+                    DO UPDATE SET updated_at=EXCLUDED.updated_at,payload=EXCLUDED.payload""",(frame,Jsonb(payload)))
+        try:
+            for frame in missing:
+                arima_status(frame,{"state":"TRAINING" if len(closes)>=MIN_BARS else "INSUFFICIENT_DATA",
+                                    "device":"CPU","samples":len(closes)})
+            forecasts=forecast_arima(closes,cutoff)
+            for frame in missing:
+                forecast=forecasts.get(frame)
+                if forecast:
+                    insert(conn,"arima",frame,origin,origin+timedelta(seconds=HORIZONS[frame]),reference,
+                           forecast,"arima-111-v1",{k:v for k,v in forecast.items() if k not in ("low","high","predicted_close")})
+                    conn.commit()
+                    arima_status(frame,{"state":"READY","device":"CPU","samples":len(closes)})
+                elif len(closes)>=MIN_BARS:
+                    arima_status(frame,{"state":"FAILED","device":"CPU"})
+        except Exception:
+            conn.rollback()
+            LOG.exception("ARIMA forecast failed")
+            for frame in missing:
+                arima_status(frame,{"state":"FAILED","device":"CPU"})
     if current is None:
         return
     for frame,horizon in HORIZONS.items():
