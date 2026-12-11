@@ -10,7 +10,7 @@ import Decision from './Decision';
 import DataHealth from './DataHealth';
 import ForexPredictor from './ForexPredictor';
 import { SetupHistory, useManualSetup } from './ManualSetup';
-import { FedRelease, useFedAlert } from './FedRelease';
+import { FedRelease, useFedAlert, useMarketCalendar } from './FedRelease';
 import { chartLevels, EVENT_LABEL } from './manualSetup.js';
 const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
 function Chart({bars, setupData, timeframe}) {
@@ -83,6 +83,7 @@ function App(){
  const fedAlerts = useFedAlert(fed);
  const [chartProvider, setChartProvider] = useState('gemini');
  const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState('');
+ const calendar = useMarketCalendar(page === 'AI Signals');
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
@@ -101,13 +102,13 @@ function App(){
  {page==='Markets'&&table}
  {page==='Terminal'&&<div className="split">{chart}<section className="panel"><h2>Manual Trade Planner</h2><p>Planning only · no orders</p><div className="tabs">{['BUY','SELL'].map(s=><button key={s} className={side===s?'active':''} onClick={()=>setSide(s)}>{s}</button>)}</div>{[['Entry',entry,setEntry],['Stop loss',stop,setStop],['Target',target,setTarget]].map(([l,v,s])=><label key={l}>{l}<input type="number" step="any" value={v} onChange={e=>s(e.target.value)}/></label>)}<p>Reward / risk: {+entry>0&&+stop>0&&+target>0&&(side==='BUY'?+stop<+entry&&+target>+entry:+stop>+entry&&+target<+entry)?fmt(Math.abs((target-entry)/(entry-stop))):'—'}</p><small>No broker execution.</small></section></div>}
  {page==='AI Signals'&&<>
- <FedRelease fed={fed} alerts={fedAlerts}/>
+ <FedRelease fed={fed} alerts={fedAlerts} calendar={calendar}/>
  <nav className="signals-jump" aria-label="On this page">
   <a href="#signals-entry-checklist">Entry checklist</a>
   <a href="#signals-consensus">AI consensus</a>
   {PROVIDERS.map(provider=><a key={provider} href={'#signals-'+provider}>{LABELS[provider]}</a>)}
  </nav>
- <EntryChecklist monitors={monitors}/>
+ <EntryChecklist monitors={monitors} release={calendar?.release}/>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;

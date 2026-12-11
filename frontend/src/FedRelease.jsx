@@ -36,22 +36,18 @@ export function useFedAlert(fed) {
   return { available, enabled, toggle };
 }
 
-export function FedRelease({ fed, alerts }) {
-  const [now, setNow] = useState(() => Date.now() / 1000);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
-    return () => clearInterval(timer);
-  }, []);
+export function useMarketCalendar(enabled) {
   const [calendar, setCalendar] = useState(undefined);
-  const events = calendar?.events;
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     async function refresh() {
       try {
         const response = await fetch('/api/market-calendar', { signal: controller.signal });
-        setCalendar(response.ok ? await response.json() : null);
+        if (response.ok) setCalendar(await response.json());
+        else setCalendar(previous => previous ? { ...previous, cached: true } : null);
       } catch {
-        if (!controller.signal.aborted) setCalendar(null);
+        if (!controller.signal.aborted) setCalendar(previous => previous ? { ...previous, cached: true } : null);
       }
     }
     refresh();
@@ -60,7 +56,18 @@ export function FedRelease({ fed, alerts }) {
       controller.abort();
       clearInterval(timer);
     };
+  }, [enabled]);
+
+  return calendar;
+}
+
+export function FedRelease({ fed, alerts, calendar }) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(timer);
   }, []);
+  const events = calendar?.events;
 
   const nextEvent = events?.find(event => event.at > now);
   const nextTitles = nextEvent

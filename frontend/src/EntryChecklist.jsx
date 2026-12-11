@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
 import { STATUS_LABEL, positionSize } from './manualSetup.js';
+import { EntryOrderButton } from './EntryOrderButton';
 
 const TIMEFRAMES = ['M15', 'H1'];
 const signed = score => Number.isInteger(score) ? (score > 0 ? '+' : '') + score : '—';
@@ -40,47 +41,217 @@ function Alignment({ alignment }) {
   </div>;
 }
 
-function OrderFields({ data }) {
-  const [balance, setBalance] = useState('');
+function OrderFields({ provider, data, newsBlock, quote }) {
+  const balance = quote?.balance;
+  const equity = quote?.equity;
   const [risk, setRisk] = useState('');
+  const [edits, setEdits] = useState({});
   const setup = data?.setup;
   const spec = data?.specification;
   const confirmed = data?.status === 'ENTRY_CONFIRMED';
   const levels = confirmed ? setup?.levels : null;
   const inZone = levels && Number.isFinite(data.price)
     && data.price >= levels.zone[0] && data.price <= levels.zone[1];
-  const ready = Boolean(inZone && spec);
-  const volume = ready ? positionSize({ balance: +balance, risk: +risk, currency: spec.currency, spec, levels }) : null;
+  const ready = Boolean(inZone && spec && !newsBlock);
+  const overrides = edits.id === setup?.id ? edits : {};
+  const stop = ready ? (overrides.stop ?? fieldNumber(levels.stop)) : '';
+  const target = ready ? (overrides.target ?? fieldNumber(levels.tp1)) : '';
+  const suggested = ready && +stop > 0
+    ? positionSize({ balance: Math.min(balance ?? NaN, equity ?? NaN), risk: +risk, currency: quote?.currency, spec, levels: { ...levels, stop: +stop } })
+    : null;
+  const volume = ready ? (overrides.volume ?? (suggested === null ? '' : fieldNumber(suggested))) : '';
+  const orderValid = [volume, stop, target].every(value => Number.isFinite(+value) && +value > 0);
+  function edit(field, value) {
+    setEdits({ ...overrides, id: setup.id, [field]: value });
+  }
   const fields = [
     ['Symbol', data?.symbol ?? 'XAUUSD_l'],
     ['Order type', 'Market Execution'],
-    ['Volume', volume === null ? '—' : `${fieldNumber(volume)} lots`],
-    ['Stop Loss', fieldNumber(ready ? levels.stop : null)],
-    ['Take Profit', fieldNumber(ready ? levels.tp1 : null)],
     ['Direction', ready ? (setup.direction === 'BUY' ? 'Buy by Market' : 'Sell by Market') : 'Wait'],
-    ['Fill policy', 'Use the broker’s available setting'],
-    ['Comment', 'Optional'],
+    ['Fill policy', 'Fill or Kill'],
   ];
-  return <section className="entry-order" aria-labelledby="entry-order-title">
-    <h4 id="entry-order-title">MT5 order fields</h4>
-    <p>{ready ? 'Use TP1 as the Take Profit. Recheck the live quote before submitting in MT5.'
+  return <>
+    <p>{newsBlock || (ready ? 'Review the setup values and approve the order to send it through AmirCommandEA.'
       : confirmed ? 'Waiting for an executable quote inside the entry zone and verified broker details.'
-      : 'Volume, Stop Loss, and Take Profit populate after the setup confirms and the live quote is in the entry zone.'}</p>
-    {ready && <div className="manual-inputs">
-      <label>MT5 account balance ({spec.currency}) <input type="number" min="0" step="any" value={balance} onChange={event => setBalance(event.target.value)}/></label>
-      <label>Risk % <input type="number" min="0" max="100" step="any" value={risk} onChange={event => setRisk(event.target.value)}/></label>
-    </div>}
-    {ready && volume === null && <p>{+balance > 0 && +risk > 0 && volume === null
-      ? 'No broker lot size fits the entered risk budget.'
-      : 'Enter your account balance and risk percentage to calculate volume.'}</p>}
+      : 'Volume, Stop Loss, and Take Profit populate after the setup confirms and the live quote is in the entry zone.')}</p>
+    <div className="manual-inputs">
+      <label>MT5 account balance {quote?.currency && `(${quote.currency})`} <input type="number" value={balance ?? ''} placeholder="Waiting for MT5" readOnly/></label>
+      <label>Risk % <input type="number" min="0" max="0.5" step="any" value={risk} onChange={event => setRisk(event.target.value)}/></label>
+    </div>
+    <div className="manual-inputs mt5-order-values">
+      <label>Volume (lots) <input type="number" min={spec?.volume_min} max={spec?.volume_max} step={spec?.volume_step ?? 'any'}
+        disabled={!ready} value={volume} onChange={event => edit('volume', event.target.value)}/></label>
+      <label>Stop Loss <input type="number" min="0" step={spec?.tick_size ?? 'any'}
+        disabled={!ready} value={stop} onChange={event => edit('stop', event.target.value)}/></label>
+      <label>Take Profit <input type="number" min="0" step={spec?.tick_size ?? 'any'}
+        disabled={!ready} value={target} onChange={event => edit('target', event.target.value)}/></label>
+      {ready && Object.keys(overrides).length > 0 && <button type="button" onClick={() => setEdits({})}>Reset to setup values</button>}
+    </div>
+    {ready && !volume && <p>{balance == null ? 'Waiting for a fresh MT5 balance. You can also enter volume directly.' : 'Enter a risk percentage to calculate volume, or enter volume directly.'}</p>}
     <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <EntryOrderButton key={setup?.id} provider={provider} setup={setup} ready={ready} orderValid={orderValid} volume={+volume} stop={+stop} target={+target} risk={+risk}/>
+  </>;
+}
+
+function manualRequestId() {
+  const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+  return (high & 0xfffff) * 0x100000000 + low + 1;
+}
+
+function ManualOrderFields({ quote, issue }) {
+  const [id, setId] = useState(manualRequestId);
+  const [direction, setDirection] = useState('');
+  const [volumeOverride, setVolumeOverride] = useState(null);
+  const [stop, setStop] = useState('');
+  const [targetOverride, setTargetOverride] = useState(null);
+  const [risk, setRisk] = useState('');
+  const sell = direction === 'SELL';
+  const exitQuote = sell ? quote?.ask : quote?.bid;
+  const hasDirection = Boolean(direction && Number.isFinite(exitQuote));
+  const stopIssue = hasDirection && +stop > 0 && (sell ? +stop <= exitQuote : +stop >= exitQuote)
+    ? `Stop Loss must be ${sell ? 'above the Ask' : 'below the Bid'} for a ${sell ? 'sell' : 'buy'}.` : '';
+  const entry = sell ? quote?.bid : quote?.ask;
+  let autoTarget = '';
+  if (hasDirection && !stopIssue && +stop > 0 && Number.isFinite(entry) && quote.tick_size > 0) {
+    const distance = Math.abs(entry - Number(stop));
+    const raw = entry + (sell ? -1 : 1) * 1.5 * distance;
+    const ticks = sell ? Math.floor(raw / quote.tick_size) : Math.ceil(raw / quote.tick_size);
+    if (ticks > 0) autoTarget = fieldNumber(ticks * quote.tick_size);
+  }
+  const target = targetOverride ?? autoTarget;
+  const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= 0.5
+    && Number.isFinite(quote.entry_tolerance) && Number.isFinite(entry);
+  const suggestedVolume = sizingReady ? positionSize({
+    balance: Math.min(quote.balance, quote.equity), risk: +risk, currency: quote.currency, spec: quote,
+    levels: { zone: [entry - quote.entry_tolerance, entry + quote.entry_tolerance], stop: +stop, cost: quote.cost },
+  }) : null;
+  const volume = volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume));
+  const targetIssue = hasDirection && +target > 0 && (sell ? +target >= exitQuote : +target <= exitQuote)
+    ? `Take Profit must be ${sell ? 'below the Ask' : 'above the Bid'} for a ${sell ? 'sell' : 'buy'}.` : '';
+  const valid = !stopIssue && !targetIssue && [volume, stop, target].every(value => Number.isFinite(+value) && +value > 0);
+  return <>
+    <p>Choose Buy or Sell and enter your own order values. Manual entry is independent of the AI setup.</p>
+    <p role="status">{issue || (quote
+      ? `XAUUSD · Bid ${fieldNumber(quote.bid)} · Ask ${fieldNumber(quote.ask)}`
+      : 'Checking the live MT5 quote…')}</p>
+    <div className="manual-inputs mt5-order-values">
+      <label>MT5 account balance {quote?.currency && `(${quote.currency})`} <input type="number"
+        value={quote?.balance ?? ''} placeholder="Waiting for MT5" readOnly/></label>
+      <label>Direction <select value={direction} onChange={event => setDirection(event.target.value)}>
+        <option value="">Choose direction</option><option value="BUY">Buy</option><option value="SELL">Sell</option>
+      </select></label>
+      <label>Volume (lots) <input type="number" min={quote?.volume_min} max={quote?.volume_max}
+        step={quote?.volume_step ?? 'any'} value={volume} onChange={event => setVolumeOverride(event.target.value)}/></label>
+      <label>Stop Loss <input type="number" min="0" step={quote?.tick_size ?? 'any'} value={stop}
+        aria-invalid={Boolean(stopIssue)} aria-describedby={stopIssue ? 'manual-stop-issue' : undefined}
+        onChange={event => setStop(event.target.value)}/></label>
+      <label>Take Profit <input type="number" min="0" step={quote?.tick_size ?? 'any'} value={target}
+        aria-invalid={Boolean(targetIssue)} aria-describedby={targetIssue ? 'manual-target-issue' : undefined}
+        onChange={event => setTargetOverride(event.target.value)}/></label>
+      <label>Risk % <input type="number" min="0" max="0.5" step="any" value={risk}
+        onChange={event => setRisk(event.target.value)}/></label>
+    </div>
+    {suggestedVolume !== null && <p>{volumeOverride === null
+      ? 'Suggested volume uses your risk budget and rounds down to a broker lot size.'
+      : <button type="button" onClick={() => setVolumeOverride(null)}>Use suggested volume</button>}</p>}
+    {sizingReady && suggestedVolume === null && <p>No broker lot size fits the entered risk budget.</p>}
+    {autoTarget && <p>{targetOverride === null
+      ? 'Suggested Take Profit uses 1.5 × the entry-to-stop distance before costs.'
+      : <button type="button" onClick={() => setTargetOverride(null)}>Use suggested Take Profit</button>}</p>}
+    {stopIssue && <p id="manual-stop-issue" className="red">{stopIssue}</p>}
+    {targetIssue && <p id="manual-target-issue" className="red">{targetIssue}</p>}
+    <EntryOrderButton key={id} provider="manual" setup={{ id, symbol: 'XAUUSD_l', direction }}
+      ready={Boolean(quote && direction)} orderValid={valid} volume={+volume} stop={+stop}
+      target={+target} risk={+risk} quote={quote} onNewOrder={() => {
+        setId(manualRequestId()); setDirection(''); setVolumeOverride(null); setStop(''); setTargetOverride(null);
+      }}/>
+  </>;
+}
+
+function Mt5Order({ provider, data, newsBlock }) {
+  const [manual, setManual] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [quote, setQuote] = useState(null);
+  const [issue, setIssue] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    async function update() {
+      try {
+        const response = await fetch('/api/manual-entry/quote', { signal: controller.signal, cache: 'no-store' });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        setQuote(response.ok ? data : null);
+        setIssue(response.ok ? '' : data.detail ?? 'MT5 quote unavailable.');
+      } catch {
+        if (!controller.signal.aborted) {
+          setQuote(null);
+          setIssue('MT5 quote unavailable.');
+        }
+      }
+    }
+    update();
+    const timer = setInterval(update, 5000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [open]);
+
+  return <details className="entry-order mt5-entry" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><strong>Open position in MT5</strong></summary>
+    <div className="manual-buttons mt5-order-values" role="group" aria-label="Entry mode">
+      <button type="button" aria-pressed={!manual} onClick={() => setManual(false)}>AI setup</button>
+      <button type="button" aria-pressed={manual} onClick={() => setManual(true)}>Manual entry</button>
+    </div>
+    <div hidden={manual}><OrderFields key={provider} provider={provider} data={data} newsBlock={newsBlock} quote={quote}/></div>
+    <div hidden={!manual}><ManualOrderFields quote={quote} issue={issue}/></div>
+  </details>;
+}
+
+const tehranTime = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'Asia/Tehran', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
+function postReleaseWait(release, data) {
+  const now = Date.now() / 1000;
+  if (!release || now < release.at) return '';
+  if (!release.reaction_close) {
+    return now < release.at + 7200 ? 'Waiting for the post-release calendar update.' : '';
+  }
+  if (now >= release.expires_at) return '';
+  if (!release.reaction) return `Wait for the first verified M15 candle after the news (scheduled close ${tehranTime.format(release.reaction_close * 1000)} Tehran).`;
+  const events = data?.setup?.events ?? [];
+  const breakout = events.find(event => event.status === 'WAIT_FOR_RETEST');
+  if (!breakout || breakout.candle < release.reaction_close) {
+    return 'Wait for a fresh M15 breakout after the reaction candle, then a retest and confirmation.';
+  }
+  if (data.status !== 'ENTRY_CONFIRMED') return data.next_action ?? 'Wait for M15 entry confirmation.';
+  return '';
+}
+
+function ReleaseCheck({ release, newsBlock }) {
+  return <section className="entry-order" aria-labelledby="entry-news-title">
+    <h4 id="entry-news-title">Post-release setup check</h4>
+    {release ? <>
+      <p>{tehranTime.format(release.at * 1000)} Tehran · High-impact USD release</p>
+      <dl>{release.events.map(event => <div key={event.title}>
+        <dt>{event.title}</dt>
+        <dd>Forecast <strong>{event.forecast ?? '—'}</strong></dd>
+        <dd>Actual <strong>{event.actual ?? (release.reaction_close ? 'Awaiting published value' : 'Pending release')}</strong></dd>
+        {event.actual_url && <dd><a href={event.actual_url} target="_blank" rel="noreferrer">Official release</a></dd>}
+      </div>)}</dl>
+      {release.reaction && <p>M15 reaction range <strong>{fieldNumber(release.reaction.low)} – {fieldNumber(release.reaction.high)}</strong></p>}
+      <p role="status">{newsBlock || (release.reaction_close
+        ? 'Follow the current Trade Setup status and check the entry zone.'
+        : 'Waiting for the release and the first full M15 candle after it.')}</p>
+    </> : <p>No release details available from the calendar.</p>}
   </section>;
 }
 
-export function EntryChecklist({ monitors }) {
+export function EntryChecklist({ monitors, release }) {
   const [provider, setProvider] = useState('gemini');
   const data = monitors[provider]?.data;
   const status = data?.status;
+  const newsBlock = postReleaseWait(release, data);
   const detail = [...new Set([data?.data_issue, data?.reason].filter(Boolean))];
 
   return <section className="panel manual-setup" id="signals-entry-checklist" aria-labelledby="entry-checklist-title">
@@ -99,7 +270,8 @@ export function EntryChecklist({ monitors }) {
       </div>
     </dl>
     <Alignment alignment={data?.alignment}/>
-    <OrderFields key={provider} data={data}/>
+    <ReleaseCheck release={release} newsBlock={newsBlock}/>
+    <Mt5Order provider={provider} data={data} newsBlock={newsBlock}/>
     <ol>
       <li><strong>Wait for M15 confirmation.</strong> Look for a close beyond the breakout level, a later retest, and a subsequent close in the setup direction. If the setup is missed, expired, or invalidated, wait for a new one.</li>
       <li><strong>Check the entry zone.</strong> After confirmation, check that the live Ask for a buy or Bid for a sell is inside the zone.</li>

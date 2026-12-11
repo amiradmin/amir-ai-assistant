@@ -3,6 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY requirements.txt requirements-live.txt ./
 RUN pip install -r requirements-live.txt
+RUN pip install "pypdf>=6,<7"
 COPY . .
 # Source files may inherit a restrictive host umask.
 RUN chmod -R a+rX /app

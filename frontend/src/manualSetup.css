@@ -27,3 +27,10 @@
 .entry-order h4, .entry-alignment h4 { margin: 0; }
 .entry-order dl { margin-bottom: 0; }
 .entry-order dd { font-variant-numeric: tabular-nums; }
+
+.mt5-entry summary span { color: #a4b1c4; }
+.mt5-entry .manual-buttons { margin-top: 12px; }
+
+.mt5-order-values { margin-top: 12px; }
+
+.mt5-entry [aria-pressed="true"] { border-color: #75baff; }

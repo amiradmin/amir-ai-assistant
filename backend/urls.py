@@ -59,3 +59,12 @@ urlpatterns += [
 
 from .market_calendar import calendar as market_calendar
 urlpatterns += [path("market-calendar", market_calendar)]
+
+from . import entry_execution
+urlpatterns += [
+    path("manual-entry", entry_execution.entry_order),
+    path("manual-entry/quote", entry_execution.manual_quote),
+    path("manual-entry/<int:command_id>", entry_execution.entry_status),
+    path("ea/manual-entry/claim", entry_execution.claim),
+    path("ea/manual-entry/ack", entry_execution.acknowledge),
+]

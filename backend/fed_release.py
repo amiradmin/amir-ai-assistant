@@ -60,8 +60,8 @@ def statements(raw):
     return sorted(releases, key=lambda event: event["published_at"], reverse=True)
 
 
-def fetch(url):
-    request = Request(url, headers={"User-Agent": "AmirAI-Assistant/1.0"})
+def fetch(url, *, user_agent="AmirAI-Assistant/1.0"):
+    request = Request(url, headers={"User-Agent": user_agent} if user_agent else {})
     with urlopen(request, timeout=7) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:

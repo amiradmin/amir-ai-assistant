@@ -3,6 +3,7 @@ from .recovery_store import SCHEMA as RECOVERY_SCHEMA
 from .recovery_clock import CLOCK_SCHEMA
 from .ingestion_schema import SCHEMA as INGESTION_SCHEMA
 from .manual_setup_schema import SCHEMA as MANUAL_SETUP_SCHEMA
+from .entry_execution_schema import SCHEMA as MANUAL_ENTRY_SCHEMA
 if __name__=="__main__":
     with connection() as conn:
         init_schema(conn)
@@ -10,6 +11,7 @@ if __name__=="__main__":
         conn.execute(RECOVERY_SCHEMA)
         conn.execute(CLOCK_SCHEMA)
         conn.execute(MANUAL_SETUP_SCHEMA)
+        conn.execute(MANUAL_ENTRY_SCHEMA)
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
 

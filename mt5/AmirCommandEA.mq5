@@ -1,11 +1,12 @@
 #property strict
-#property version "4.10"
-// Telemetry and dry-run historical recovery. No trading functions.
+#property version "4.20"
+// Telemetry, dry-run recovery and opt-in manual order commands.
 input string BaseUrl="http://127.0.0.1:8030";
 input string CollectorToken="";
 input int ServerUtcOffsetMinutes=120;
 input int HistoryBars=120;
 input bool EnableRecoveryDryRun=true;
+input bool EnableManualEntries=false;
 const int MAX_RECOVERY_BARS=180;
 string last_recovery_request="";
 int recovery_history_failures=0;
@@ -60,6 +61,7 @@ void OnTimer(){
    if(size>0)ArrayResize(data,size-1);
    int status=WebRequest("POST",BaseUrl+"/ea/telemetry","Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",5000,data,result,response);
    if(status!=200)Print("Telemetry HTTP ",status," error ",GetLastError());
+   else if(EnableManualEntries)PollManualEntry();
    if(cycles++%6==0) Probe();
 }
 
@@ -196,4 +198,97 @@ void Recovery(){
    }else if(status>=400 && status!=404){
       Print("Dry-run recovery page rejected. HTTP ",status);
    }
+}
+
+string EntryIdentity(){
+   long mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   return "\"account\":"+J((string)AccountInfoInteger(ACCOUNT_LOGIN))+
+      ",\"server\":"+J(AccountInfoString(ACCOUNT_SERVER))+
+      ",\"mode\":"+J(mode==ACCOUNT_TRADE_MODE_DEMO?"DEMO":mode==ACCOUNT_TRADE_MODE_REAL?"REAL":"CONTEST")+
+      ",\"symbol\":"+J(_Symbol);
+}
+
+int EntryRequest(string path,string body,string &reply){
+   char data[],result[];
+   string headers;
+   int size=StringToCharArray(body,data,0,WHOLE_ARRAY,CP_UTF8);
+   if(size<=0)return -1;
+   ArrayResize(data,size-1);
+   int status=WebRequest("POST",BaseUrl+path,"Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",
+                         5000,data,result,headers);
+   reply=CharArrayToString(result,0,WHOLE_ARRAY,CP_UTF8);
+   return status;
+}
+
+string SubmitManualEntry(string &fields[],MqlTradeResult &result){
+   if(ArraySize(fields)!=11 || (fields[2]!="BUY" && fields[2]!="SELL") ||
+      !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) ||
+      !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT))
+      return "REJECTED";
+   datetime expires=(datetime)StringToInteger(fields[1]);
+   if(TimeGMT()>=expires || PositionSelect(_Symbol))return "REJECTED";
+   for(int i=0;i<OrdersTotal();i++){
+      if(OrderGetTicket(i)!=0 && OrderGetString(ORDER_SYMBOL)==_Symbol)return "REJECTED";
+   }
+   MqlTick tick={};
+   if(!SymbolInfoTick(_Symbol,tick) || tick.bid<=0 || tick.ask<=tick.bid ||
+      MathAbs((double)(TimeGMT()-tick.time+ServerUtcOffsetMinutes*60))>30)
+      return "REJECTED";
+   bool buy=fields[2]=="BUY";
+   double volume=StringToDouble(fields[3]),sl=StringToDouble(fields[4]),tp=StringToDouble(fields[5]);
+   double low=StringToDouble(fields[6]),high=StringToDouble(fields[7]),spread=StringToDouble(fields[8]);
+   double risk=StringToDouble(fields[9]),cost=StringToDouble(fields[10]);
+   double price=buy?tick.ask:tick.bid;
+   double worst=buy?high:low;
+   ENUM_ORDER_TYPE side=buy?ORDER_TYPE_BUY:ORDER_TYPE_SELL;
+   double loss=0;
+   if(volume<=0 || risk<=0 || risk>0.5 || cost<0 || price<low || price>high || tick.ask-tick.bid>spread ||
+      (buy && (sl>=tick.bid || tp<=tick.ask)) || (!buy && (sl<=tick.ask || tp>=tick.bid)) ||
+      !OrderCalcProfit(side,_Symbol,volume,worst,buy?sl-cost:sl+cost,loss) || loss>=0 ||
+      -loss>MathMin(AccountInfoDouble(ACCOUNT_BALANCE),AccountInfoDouble(ACCOUNT_EQUITY))*risk/100)
+      return "REJECTED";
+   long fill=SymbolInfoInteger(_Symbol,SYMBOL_FILLING_MODE);
+   if((fill & SYMBOL_FILLING_FOK)==0)return "REJECTED";
+   MqlTradeRequest order={};
+   order.action=TRADE_ACTION_DEAL;
+   order.symbol=_Symbol;
+   order.magic=517503;
+   order.type=side;
+   order.type_filling=ORDER_FILLING_FOK;
+   order.volume=volume;
+   order.price=price;
+   order.sl=sl;
+   order.tp=tp;
+   order.deviation=0;
+   order.comment="Amir "+fields[0];
+   MqlTradeCheckResult check={};
+   if(!OrderCheck(order,check) || TimeGMT()>=expires)return "REJECTED";
+   if(OrderSend(order,result) && result.retcode==TRADE_RETCODE_DONE && result.deal>0 &&
+      MathAbs(result.volume-volume)<0.00000001)return "FILLED";
+   // A timeout or ambiguous response is never safe to send again.
+   return "UNKNOWN";
+}
+
+string pending_entry_receipt="";
+
+void PollManualEntry(){
+   string reply;
+   if(pending_entry_receipt!=""){
+      int status=EntryRequest("/ea/manual-entry/ack",pending_entry_receipt,reply);
+      if(status==200 || status==409)pending_entry_receipt="";
+      return;
+   }
+   if(_Symbol!="XAUUSD_l" || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED))return;
+   if(EntryRequest("/ea/manual-entry/claim","{"+EntryIdentity()+"}",reply)!=200)return;
+   string fields[];
+   if(StringSplit(reply,'|',fields)!=11 || StringToInteger(fields[0])<=0)return;
+   MqlTradeResult result={};
+   string outcome=SubmitManualEntry(fields,result);
+   pending_entry_receipt="{"+EntryIdentity()+",\"id\":"+fields[0]+",\"state\":"+J(outcome)+
+      ",\"retcode\":"+(string)result.retcode+",\"deal\":"+J((string)result.deal)+
+      ",\"price\":"+N(result.price)+",\"volume\":"+N(result.volume)+"}";
+   int status=EntryRequest("/ea/manual-entry/ack",pending_entry_receipt,reply);
+   if(status==200 || status==409)pending_entry_receipt="";
+   Print("Manual entry #",fields[0]," ",outcome," (",result.retcode,")");
 }
