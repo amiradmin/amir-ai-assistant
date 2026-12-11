@@ -4,6 +4,7 @@ import React,{useEffect,useState,useRef,useId} from 'react';
 import './sentiment.css';
 import {researchFetch} from './researchFetch.js';
 import ConsensusPanel from './ConsensusPanel.jsx';
+import SignalDisclosure from './SignalDisclosure.jsx';
 import TimeframeForecast,{useForecastBars} from './TimeframeForecast.jsx';
 import PredictionVsActualChart from './PredictionVsActualChart.jsx';
 import {GaugePerformance,useGaugePerformance} from './GaugePerformance.jsx';
@@ -52,7 +53,7 @@ function ProviderTradeBias({provider, report, now, unavailable, showLevel}){
   <ProviderSetup name={name} report={report} action={action} reason={reason} assessments={assessments} excluded={excluded} unavailable={unavailable} showLevel={showLevel}/>
  </div>;
 }
-function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,createdAt}){
+function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,createdAt,compact}){
  const gradient=useId();
  const score=assessment?.score;
  const valid=Number.isInteger(score)&&score>=-100&&score<=100;
@@ -62,6 +63,8 @@ function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,create
  const angle=Math.PI+(valid?score+100:100)*Math.PI/200;
  return <article className="sentiment-frame">
   <div className="heading"><b>{tf}</b><small className={stale||assessment?.provisional?'sentiment-frame-warn':''}>{!valid?'No score':stale?'Stale':assessment.provisional?'Provisional':'Recent'}{valid&&stale&&assessment.provisional?' · Provisional':''}</small></div>
+  {compact&&<strong>{valid?(score>0?'+'+score:score):'—'} · {label}</strong>}
+  <SignalDisclosure enabled={compact} title="Gauge, outlook and history">
   <svg viewBox="0 0 220 145" role="img" aria-label={tf+' '+label+(valid?' '+score:'')}>
    <defs><linearGradient id={gradient}><stop stopColor="#e45560"/><stop offset=".5" stopColor="#eab83c"/><stop offset="1" stopColor="#10b981"/></linearGradient></defs>
    <path d="M25 105 A85 85 0 0 1 195 105" fill="none" stroke={valid?`url(#${gradient})`:'#39404a'} strokeWidth="13" strokeLinecap="round" opacity={stale ? 0.55 : 1}/>
@@ -75,6 +78,7 @@ function TimeframeGauge({tf,assessment,now,stats,statsError,evidence,bars,create
   <PredictionVsActualChart tf={tf} points={stats?.series} error={statsError} diagnostics={stats?.comparison_diagnostics}/>
   <p>{assessment?.reason||'Generate a new AI Intelligence report to populate this gauge.'}</p>
   <small>Evidence as of {Number.isFinite(stamp)?new Date(stamp).toLocaleString():'—'}</small>
+ </SignalDisclosure>
  </article>;
 }
 function formatUpdateAge(timestamp, now) {
@@ -87,7 +91,7 @@ function formatUpdateAge(timestamp, now) {
  const days = Math.floor(minutes / 1440);
  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
-function ProviderTimeframes({provider,now,monitor,stats,statsError,forecastBars}){
+function ProviderTimeframes({provider,now,monitor,stats,statsError,forecastBars,compact}){
  const [report,setReport]=useState(null),[error,setError]=useState(''),[refreshError,setRefreshError]=useState(false),[busy,setBusy]=useState(false),[until,setUntil]=useState(0),[ready,setReady]=useState(false);
  const pending=useRef(false),alive=useRef(false),controllerRef=useRef(null),savedReportAt=useRef(null);
  const endpoint='/api/'+provider+'/skills',name=LABELS[provider];
@@ -125,13 +129,13 @@ function ProviderTimeframes({provider,now,monitor,stats,statsError,forecastBars}
  const countdown=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
  return <section className="sentiment-timeframes"><div className="heading"><h2>Technical alignment by timeframe</h2><button className="gemini" disabled={!ready||busy||remaining>0||report?.configured===false} onClick={()=>load(true)}>{busy?'Analyzing…':'Analyze Timeframes · '+name}</button></div>
  <small>Independent AI assessment of stored closed candles · descriptive scores, not probabilities or trade signals.</small>
- <div className="sentiment-schedule"><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Last update</small><b>{formatUpdateAge(report?.created_at, now)}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div>
+ <SignalDisclosure enabled={compact} title="Analysis schedule" summary={formatUpdateAge(report?.created_at,now)}><div className="sentiment-schedule"><div><small>Next available analysis</small><b>{!ready?'—':report?.configured===false?'Not configured':remaining?new Date(until).toLocaleString():'Available now'}</b></div><div><small>Countdown</small><b className="green">{!ready?'—':report?.configured===false?'—':remaining?countdown:'Available'}</b></div><div><small>Last update</small><b>{formatUpdateAge(report?.created_at, now)}</b></div><div><small>Full research report</small><a href="/ai-intelligence">Open AI Intelligence</a></div></div></SignalDisclosure>
  {busy&&<div className="sentiment-progress" role="status"><b>{name} timeframe analysis in progress</b><progress aria-label="Timeframe analysis progress"/><small>Building technical evidence and generating research report…</small></div>}
  {error&&<div className="sentiment-error" role="alert">{error}<small>Previously saved assessments are preserved.</small></div>}
  {refreshError&&<p role="status">Unable to refresh intelligence report. Last loaded scores may be outdated.</p>}
  <ProviderTradeBias provider={provider} report={report} now={now} showLevel={!monitor} unavailable={busy||!!error||refreshError||report?.configured===false}/>
- {monitor && <TradeSetup monitor={monitor}/>}
- <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError} evidence={report?.evidence?.technical?.[tf]} bars={forecastBars?.[tf]} createdAt={report?.created_at}/>)}</div>
+ {monitor && <SignalDisclosure enabled={compact} title="Trade setup and levels" summary={monitor.data?.status?.replaceAll("_"," ")||"Checking monitor"}><TradeSetup monitor={monitor}/></SignalDisclosure>}
+ <div className="sentiment-frame-grid">{Object.keys(FRAME_MINUTES).map(tf=><TimeframeGauge compact={compact} key={tf} tf={tf} assessment={report?.timeframes?.[tf]} now={now} stats={stats?.[tf]} statsError={statsError} evidence={report?.evidence?.technical?.[tf]} bars={forecastBars?.[tf]} createdAt={report?.created_at}/>)}</div>
  <small>Report generated: {report?.created_at?new Date(report.created_at).toLocaleString():'—'} · {report?.model||'No report yet'}</small></section>;
 }
 function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastBars}){
@@ -186,12 +190,14 @@ function SentimentPanel({provider,signalsPage,monitor,stats,statsError,forecastB
  </div></div>
  </>;
  return <section className="panel sentiment" id={signalsPage?'signals-'+provider:undefined} tabIndex={signalsPage?-1:undefined}><div className="heading"><div><h2>{name} <small>Market sentiment</small></h2><small>Gold / US Dollar</small></div></div>
- {signalsPage?<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>:null}
+ <SignalDisclosure enabled={signalsPage} anchor={'signals-'+provider} title={name+' technical analysis and news'} summary={monitor?.data?.status?.replaceAll("_"," ")||status}>
+ {signalsPage?<ProviderTimeframes compact provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>:null}
  {signalsPage?<details className="signals-disclosure">
   <summary>Headline analysis{Number.isFinite(score)?' · Score '+score:''}</summary>
   {headlineAnalysis}
  </details>:headlineAnalysis}
  {!signalsPage&&<ProviderTimeframes provider={provider} now={now} monitor={monitor} stats={stats} statsError={statsError} forecastBars={forecastBars}/>}
+ </SignalDisclosure>
  </section>;
 }
 

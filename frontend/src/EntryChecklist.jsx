@@ -1,3 +1,4 @@
+import SignalDisclosure from "./SignalDisclosure.jsx";
 import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
 import { STATUS_LABEL, positionSize, manualRiskMetrics, manualEntryZone, minimumTradeRisk } from './manualSetup.js';
@@ -295,15 +296,16 @@ export function EntryChecklist({ monitors, release }) {
         {detail.map(message => <dd key={message}>{message}</dd>)}
       </div>
     </dl>
-    <Alignment alignment={data?.alignment}/>
-    <ReleaseCheck release={release} newsBlock={newsBlock}/>
+    <SignalDisclosure title="Latest score alignment"><Alignment alignment={data?.alignment}/></SignalDisclosure>
+    {newsBlock&&<p role="status">{newsBlock}</p>}
+    <SignalDisclosure title="Post-release details"><ReleaseCheck release={release} newsBlock={newsBlock}/></SignalDisclosure>
     <Mt5Order provider={provider} data={data} newsBlock={newsBlock}/>
-    <ol>
+    <SignalDisclosure title="Entry instructions"><ol>
       <li><strong>Wait for M15 confirmation.</strong> Look for a close beyond the breakout level, a later retest, and a subsequent close in the setup direction. If the setup is missed, expired, or invalidated, wait for a new one.</li>
       <li><strong>Check the entry zone.</strong> After confirmation, check that the live Ask for a buy or Bid for a sell is inside the zone.</li>
       <li><strong>Review news, costs, and risk.</strong> Check the high-impact USD countdown and any Fed hold. Review the cost-adjusted reward to TP1. Size the order from the stop distance and your planned maximum loss. Skip the setup if the minimum lot exceeds that budget.</li>
       <li><strong>Open and verify in MT5.</strong> If you decide to proceed, open New Order for the setup symbol. Enter the volume, stop loss, and planned take profit, then select Buy or Sell to match the setup. Check the actual fill, volume, and protective orders in the Trade tab.</li>
-    </ol>
+    </ol></SignalDisclosure>
     <a href={'#signals-' + provider}>View {LABELS[provider]} setup and levels</a>
   </section>;
 }
