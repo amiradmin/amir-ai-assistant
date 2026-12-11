@@ -2,6 +2,7 @@ import React,{useEffect,useState,useRef,useId} from 'react';
 import {PROVIDERS,LABELS,FRAMES,consensus,direction} from './consensus.js';
 import {GaugePerformance} from './GaugePerformance.jsx';
 import CombinedPredictionChart from './CombinedPredictionChart.jsx';
+import DirectForecastPanel from './DirectForecastPanel.jsx';
 const signed=v=>v===null?'—':v>0?'+'+v:String(v);
 export default function ConsensusPanel({signalsPage,stats,statsError}){
  const [saved,setSaved]=useState({}),[now,setNow]=useState(Date.now());
@@ -44,5 +45,5 @@ export default function ConsensusPanel({signalsPage,stats,statsError}){
    {c.rows.map(row=><div key={row.provider} className="consensus-provider"><div><b>{LABELS[row.provider]}</b><span className={row.status==='Included'?'':'sentiment-frame-warn'}>{signed(row.score)}</span></div><div className="consensus-track"><i style={{left:(row.score<0?50+row.score/2:50)+'%',width:Math.abs(row.score??0)/2+'%',background:row.score<0?'#e45560':'#10b981',opacity:row.status==='Included'?1:.35}}/></div><small>{row.status}{row.stamp?' · '+new Date(row.stamp).toLocaleString():''}</small><small>{row.model||'No saved model'}</small></div>)}
   </article>;
  })}</div>
- <div className="combined-forecast-section"><h3>AI prediction comparison · synchronized history</h3><p className="consensus-note">All three providers are compared against the same realized price at matching target timestamps. Select a forecast or toggle provider lines.</p><div className="combined-forecast-grid">{Object.keys(FRAMES).map(frame=><CombinedPredictionChart key={frame} frame={frame} result={stats?.synchronized?.[frame]} error={statsError}/>)}</div></div></section>;
+ <div className="combined-forecast-section"><h3>AI prediction comparison · synchronized history</h3><p className="consensus-note">All three providers are compared against the same realized price at matching target timestamps. Select a forecast or toggle provider lines.</p><div className="combined-forecast-grid">{Object.keys(FRAMES).map(frame=><CombinedPredictionChart key={frame} frame={frame} result={stats?.synchronized?.[frame]} error={statsError}/>)}</div></div><DirectForecastPanel/></section>;
 }

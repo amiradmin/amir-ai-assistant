@@ -6,7 +6,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection,fetch_bars
 from assistant.gemini.engine import analyze
-from . import h4_feed, recovery
+from . import h4_feed, recovery, direct_forecasts
 from .sentiment import HEADLINE_LOCKS, INTERVAL as HEADLINE_COOLDOWN, headline_attempt_table, write_headline_status
 from assistant.sentiment import headlines
 from assistant import cloudflare_client
@@ -93,6 +93,15 @@ def skills(request,provider="gemini"):
                     }
                 return Response(dict(report, created_at=row[0].isoformat(), retry_after=retry, h4_feed=h4, **meta))
             if retry:return Response({"reason":"COOLDOWN","retry_after":retry,**meta},status=429)
+            synchronized = isinstance(request.data, dict) and request.data.get("synchronized_forecast") is True
+            frozen = None
+            if synchronized:
+                # Separate committed snapshot transaction, serialized across provider calls.
+                with connection() as snapshot_conn:
+                    snapshot_conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    frozen = direct_forecasts.get_snapshot(snapshot_conn, now)
+                if frozen is None:
+                    return Response({"reason":"FORECAST_DATA_NOT_READY",**meta},status=409)
             news, headline_items = due_headline_items(conn, provider, news_table, now, headline_refresh)
             fundamental={"status":"NO_NEWS"}
             if news:
@@ -101,7 +110,7 @@ def skills(request,provider="gemini"):
                                                 now, litefinance_session_gap)
                          for tf, minutes in (("M15", 15), ("H1", 60))}
             technical["H4"] = recovery.h4_status(conn, now)
-            evidence = {"symbol": "XAUUSD_l", "fundamental": fundamental, "technical": technical}
+            evidence = frozen if frozen is not None else {"symbol": "XAUUSD_l", "fundamental": fundamental, "technical": technical}
             conn.execute(f"INSERT INTO {attempts} VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET attempted_at=EXCLUDED.attempted_at",(now,))
             conn.commit()
             retry=INTERVAL
@@ -123,6 +132,8 @@ def skills(request,provider="gemini"):
                                  (datetime.now(timezone.utc), Jsonb(headline_report)))
                     write_headline_status(conn, provider, now, "SUCCESS", "ai", news_ok=True,
                                           headline_count=len(headline_items))
+            if frozen is not None:
+                direct_forecasts.save_forecasts(conn, provider, report, datetime.now(timezone.utc))
             stamp=conn.execute(f"INSERT INTO {reports}(payload) VALUES(%s) RETURNING created_at",(Jsonb(report),)).fetchone()[0]
             return Response(dict(report,created_at=stamp.isoformat(),retry_after=max(0,math.ceil(INTERVAL-(datetime.now(timezone.utc)-now).total_seconds())),**meta))
     except HTTPError as exc:

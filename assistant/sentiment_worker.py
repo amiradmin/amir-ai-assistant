@@ -5,6 +5,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -30,7 +31,7 @@ def provider_backoff(url, interval, headline_interval, failures):
                 reason = json.load(exc).get("reason", "")
             except ValueError:
                 reason = ""
-        if reason in {"COOLDOWN", "COOLDOWN_5_MIN", "RUNNING", "ANALYSIS_RUNNING"}:
+        if reason in {"COOLDOWN", "COOLDOWN_5_MIN", "RUNNING", "ANALYSIS_RUNNING", "FORECAST_DATA_NOT_READY"}:
             return 60, 60, failures
         upstream = re.search(r"_HTTP_(\d{3})$", str(reason))
         status = int(upstream[1]) if upstream else exc.code
@@ -56,7 +57,7 @@ def refresh(url, interval, headline_interval):
     delay = max(state.get("retry_after", 0), cooldown, freshness)
     if delay > 0:
         return delay, False
-    result = request_json(url, payload={"headline_refresh_seconds": headline_interval})
+    result = request_json(url, payload={"headline_refresh_seconds": headline_interval, "synchronized_forecast": True})
     log.info("%s saved at %s", url, result.get("created_at"))
     return interval, True
 
@@ -66,20 +67,26 @@ def main():
     api = os.getenv("MARKET_API", "http://market-api:8030").rstrip("/")
     headline_interval = max(300, int(os.getenv("AI_HEADLINE_REFRESH_SECONDS", "5400")))
     technical_interval = max(300, int(os.getenv("AI_TECHNICAL_REFRESH_SECONDS", "1200")))
-    jobs = {}
     provider_state = dict.fromkeys(PROVIDERS, (0, 0))
-    for provider in PROVIDERS:
-        jobs[f"{api}/{provider}/skills"] = (provider, 0)
-    log.info("Refreshing %d providers: technical every %ss, including headlines when at least %ss old", len(PROVIDERS), technical_interval, headline_interval)
-    while True:
-        for url, (provider, due) in jobs.items():
-            started = time.monotonic()
-            paused_until, failures = provider_state[provider]
-            if started >= max(due, paused_until):
-                delay, pause, failures = provider_backoff(url, technical_interval, headline_interval, failures)
-                jobs[url] = (provider, started + delay)
-                provider_state[provider] = (time.monotonic() + pause, failures)
-        time.sleep(10)
+    # Align batches to M15 candle boundaries, preserve per-provider backoff.
+    last_slot = None
+    interval = max(900, ((technical_interval+899)//900)*900)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        while True:
+            epoch = time.time()
+            slot = int(epoch)//interval
+            if slot != last_slot and 20 <= epoch % interval <= 180:
+                last_slot = slot
+                futures = {}
+                for provider in PROVIDERS:
+                    paused_until, failures = provider_state[provider]
+                    if time.monotonic() >= paused_until:
+                        url = f"{api}/{provider}/skills"
+                        futures[provider] = pool.submit(provider_backoff,url,0,headline_interval,failures)
+                for provider, future in futures.items():
+                    _, pause, failures = future.result()
+                    provider_state[provider] = (time.monotonic()+pause,failures)
+            time.sleep(5)
 
 
 if __name__ == "__main__":

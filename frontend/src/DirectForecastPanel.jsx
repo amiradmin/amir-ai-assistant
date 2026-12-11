@@ -1,0 +1,10 @@
+import React,{useEffect,useState} from 'react';
+import {FRAMES,PROVIDERS,LABELS} from './consensus.js';
+const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
+export default function DirectForecastPanel(){
+ const [data,setData]=useState(null),[error,setError]=useState(false);
+ useEffect(()=>{const c=new AbortController();let busy=false;async function load(){if(busy)return;busy=true;try{const r=await fetch('/api/direct-forecasts',{signal:c.signal,cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();if(!c.signal.aborted){setData(d);setError(false);}}catch{if(!c.signal.aborted)setError(true);}finally{busy=false;}}load();const t=setInterval(load,60000);return()=>{c.abort();clearInterval(t);};},[]);
+ return <div className="combined-forecast-section"><h3>Direct AI forecasts · recorded before outcome</h3><p className="consensus-note">Experimental numerical forecasts from a common market snapshot. Baseline assumes no price change. Separate from reconstructed historical charts. Provider samples may differ; compare performance cautiously.</p>
+ {error&&<p>Direct forecast history unavailable.</p>}
+ <div className="combined-forecast-grid">{Object.keys(FRAMES).map(tf=><article key={tf} className="sentiment-frame combined-forecast"><b>{tf} · {FRAMES[tf]} min</b>{PROVIDERS.map(p=>{const d=data?.frames?.[tf]?.[p],l=d?.latest;return <div className="consensus-provider" key={p}><b>{LABELS[p]}</b>{l?<><small>Origin {new Date(l.origin).toLocaleString()} · target {new Date(l.target).toLocaleString()}</small><div className="forecast-values"><span>Reference {fmt(l.reference)}</span><b>Prediction {fmt(l.prediction)}</b><span>Actual {fmt(l.actual)}</span></div><small>Subjective terminal range {fmt(l.low)} – {fmt(l.high)}</small><small>MAE {fmt(d.mae)} · baseline {fmt(d.baseline_mae)} USD/oz</small><small>Direction {fmt(d.direction_accuracy)}% · range coverage {fmt(d.range_coverage)}%</small><small>{d.samples} evaluated · {d.pending} awaiting verified outcome</small></>:<small>{data?'No recorded forecasts yet.':'Loading…'}</small>}</div>})}</article>)}</div></div>;
+}

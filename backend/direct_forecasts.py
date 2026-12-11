@@ -1,0 +1,126 @@
+"""Immutable forecast origins and automatic closed-bar evaluation."""
+from datetime import datetime, timezone
+from math import isfinite
+from zoneinfo import ZoneInfo
+from psycopg.types.json import Jsonb
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from assistant.timescale_store import connection, fetch_bars
+from assistant.gemini.evidence import technical_evidence, litefinance_session_gap
+from assistant.gemini.forecast import recent_features, HORIZONS
+from . import recovery
+
+PROVIDERS = ("gemini", "groq", "cloudflare")
+STEP = 900
+
+def utc(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc)
+
+def snapshot(conn, now):
+    # Called in repeatable-read transaction: identical technical evidence for all providers.
+    origin = int(now.timestamp()) // STEP * STEP
+    bars = {tf: fetch_bars(conn, "XAUUSD_l", tf, 500) for tf in ("M1", "M5", "M15", "H1")}
+    bars = {tf: [b for b in rows if b["time"] + {"M1":60,"M5":300,"M15":900,"H1":3600}[tf] <= origin]
+            for tf, rows in bars.items()}
+    m15 = bars["M15"]
+    if not m15 or m15[-1]["time"] + STEP != origin or m15[-1]["source"] != "ea_utc":
+        return None
+    receipt = conn.execute("""SELECT 1 FROM market_ingestion_events WHERE symbol='XAUUSD_l'
+        AND timeframe='M15' AND candle_open=%s AND source='ea_utc'
+        AND received_at BETWEEN %s AND %s LIMIT 1""", (utc(origin-STEP), utc(origin), now)).fetchone()
+    if not receipt:
+        return None
+    technical = {tf: technical_evidence(bars[tf], minutes, now, litefinance_session_gap)
+                 for tf, minutes in (("M15",15), ("H1",60))}
+    technical["H4"] = recovery.h4_status(conn, now)
+    for tf in ("M15","H1"):
+        # Do not publish numerical forecasts from unverified contiguous input.
+        count = technical[tf].get("contiguous_bars", 0)
+        if not count or any(b["source"] not in ("ea_utc","ea_corrected_utc") for b in bars[tf][-count:]):
+            technical[tf]["stale"] = True
+    if technical["M15"].get("status") != "AVAILABLE" or technical["M15"].get("stale"):
+        return None
+    local = utc(origin)
+    context = {"origin": origin, "reference_close": m15[-1]["close"],
+               "snapshot_at": now.isoformat(),
+               "london_hour": local.astimezone(ZoneInfo("Europe/London")).hour,
+               "new_york_hour": local.astimezone(ZoneInfo("America/New_York")).hour,
+               "utc_weekday": local.weekday(),
+               "recent": {tf: recent_features(rows, {"M1":60,"M5":300,"M15":900,"H1":3600}[tf], origin)
+                          for tf, rows in bars.items()}}
+    # Same saved headline context, no additional AI calls or unverified external prices.
+    news = conn.execute("SELECT created_at,payload FROM sentiment_history ORDER BY created_at DESC LIMIT 1").fetchone()
+    from assistant.gemini.evidence import fundamental_evidence
+    fundamental = fundamental_evidence(news[1], news[0], now) if news and (now-news[0]).total_seconds() <= 7200 else {"status":"NO_FRESH_NEWS"}
+    return {"symbol":"XAUUSD_l", "technical":technical, "fundamental":fundamental, "forecast_context":context}
+
+def get_snapshot(conn, now):
+    origin = int(now.timestamp()) // STEP * STEP
+    conn.execute("SELECT pg_advisory_xact_lock(847166)")
+    row = conn.execute("SELECT evidence FROM ai_forecast_snapshots WHERE origin=%s", (utc(origin),)).fetchone()
+    if row:
+        return row[0]
+    data = snapshot(conn, now)
+    if data:
+        conn.execute("INSERT INTO ai_forecast_snapshots(origin,evidence) VALUES(%s,%s)", (utc(origin),Jsonb(data)))
+    return data
+
+def save_forecasts(conn, provider, report, now):
+    for frame, row in report.get("forecasts", {}).items():
+        # A forecast must be committed before its target closes; no backfill.
+        if frame not in HORIZONS or provider not in PROVIDERS or now.timestamp() >= row["target"]:
+            continue
+        conn.execute("""INSERT INTO ai_direct_forecasts
+            (provider,frame,origin,target,issued_at,model,reference_close,predicted_close,low,high)
+            VALUES(%s,%s,%s,%s,clock_timestamp(),%s,%s,%s,%s,%s)
+            ON CONFLICT(provider,frame,origin) DO NOTHING""",
+            (provider,frame,utc(row["origin"]),utc(row["target"]),report["model"],row["reference_close"],
+             row["predicted_close"],row["low"],row["high"]))
+
+def evaluate(conn, now):
+    # Only complete verified M15 windows, all candles closed and audited after closure.
+    conn.execute("""UPDATE ai_direct_forecasts f SET actual_close=b.close,evaluated_at=clock_timestamp()
+        FROM market_bars b
+        WHERE f.actual_close IS NULL AND f.target<=%s AND b.symbol='XAUUSD_l'
+        AND b.timeframe='M15' AND b.source='ea_utc' AND b.time=f.target-interval '15 minutes'
+        AND NOT EXISTS (SELECT 1 FROM generate_series(f.origin,f.target-interval '15 minutes',interval '15 minutes') AS g(t)
+          WHERE NOT EXISTS (SELECT 1 FROM market_bars m WHERE m.symbol='XAUUSD_l' AND m.timeframe='M15'
+             AND m.source='ea_utc' AND m.time=g.t
+             AND EXISTS(SELECT 1 FROM market_ingestion_events e WHERE e.symbol=m.symbol AND e.timeframe=m.timeframe
+               AND e.candle_open=m.time AND e.source='ea_utc' AND e.received_at>=m.time+interval '15 minutes' AND e.received_at<=%s)))""", (now,now))
+
+def metrics(rows):
+    n=len(rows)
+    if not n:
+        return {"samples":0,"mae":None,"baseline_mae":None,"direction_accuracy":None,"range_coverage":None}
+    return {"samples":n,"mae":sum(abs(r[0]-r[1]) for r in rows)/n,
+            "baseline_mae":sum(abs(r[2]-r[1]) for r in rows)/n,
+            "direction_accuracy":100*sum((r[0]>r[2])-(r[0]<r[2]) == (r[1]>r[2])-(r[1]<r[2]) for r in rows)/n,
+            "range_coverage":100*sum(r[3]<=r[1]<=r[4] for r in rows)/n}
+
+@api_view(["GET"])
+def performance(request):
+    with connection() as conn:
+        results = {}
+        for frame in HORIZONS:
+            results[frame] = {}
+            for provider in PROVIDERS:
+                rows = conn.execute("""SELECT predicted_close,actual_close,reference_close,low,high,origin,target,issued_at,model
+                    FROM ai_direct_forecasts WHERE provider=%s AND frame=%s ORDER BY origin DESC LIMIT 100""", (provider,frame)).fetchall()
+                complete = [r for r in rows if r[1] is not None]
+                results[frame][provider] = dict(metrics(complete), pending=sum(r[1] is None for r in rows),
+                    latest= dict(zip(("prediction","actual","reference","low","high","origin","target","issued_at","model"), rows[0])) if rows else None)
+        return Response({"frames":results,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
+
+def main():
+    import time, logging
+    while True:
+        try:
+            with connection() as conn:
+                evaluate(conn,datetime.now(timezone.utc))
+        except Exception:
+            logging.exception("Direct forecast evaluation failed")
+        time.sleep(60)
+
+if __name__ == "__main__":
+    main()

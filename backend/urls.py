@@ -68,3 +68,6 @@ urlpatterns += [
     path("ea/manual-entry/claim", entry_execution.claim),
     path("ea/manual-entry/ack", entry_execution.acknowledge),
 ]
+
+from .direct_forecasts import performance as direct_forecast_performance
+urlpatterns += [path("direct-forecasts", direct_forecast_performance)]

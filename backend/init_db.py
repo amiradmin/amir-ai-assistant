@@ -4,6 +4,7 @@ from .recovery_clock import CLOCK_SCHEMA
 from .ingestion_schema import SCHEMA as INGESTION_SCHEMA
 from .manual_setup_schema import SCHEMA as MANUAL_SETUP_SCHEMA
 from .entry_execution_schema import EA_POLL_SCHEMA, SCHEMA as MANUAL_ENTRY_SCHEMA
+from .direct_forecast_schema import SCHEMA as FORECAST_SCHEMA
 if __name__=="__main__":
     with connection() as conn:
         init_schema(conn)
@@ -13,6 +14,7 @@ if __name__=="__main__":
         conn.execute(MANUAL_SETUP_SCHEMA)
         conn.execute(MANUAL_ENTRY_SCHEMA)
         conn.execute(EA_POLL_SCHEMA)
+        conn.execute(FORECAST_SCHEMA)
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_history(created_at TIMESTAMPTZ PRIMARY KEY,payload JSONB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS sentiment_attempt(id INTEGER PRIMARY KEY,attempted_at TIMESTAMPTZ NOT NULL)")
 

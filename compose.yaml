@@ -111,6 +111,21 @@ services:
     restart: unless-stopped
     mem_limit: 96m
     cpus: 0.25
+  forecast-evaluator:
+    <<: *common
+    command: ["python", "-m", "backend.direct_forecasts"]
+    environment:
+      HOME: /tmp
+      DJANGO_SETTINGS_MODULE: backend.settings
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
   data-repair-worker:
     <<: *common
     command: ["python", "-m", "assistant.data_repair.worker"]
