@@ -10,8 +10,10 @@ from psycopg.types.json import Jsonb
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from assistant.manual_setup import SYMBOL, Policy
-from assistant.timescale_store import connection
+from datetime import datetime, timezone
+from assistant.manual_setup import SYMBOL, Policy, easy_trade_stops
+from assistant.gemini.evidence import litefinance_session_gap
+from assistant.timescale_store import connection, fetch_bars
 from .fed_release import guard_setup
 from .manual_setup import PROVIDERS, quote_and_specification
 from .market_calendar import POST_RELEASE_WINDOW, calendar_snapshot, reaction_candle
@@ -121,6 +123,23 @@ def check_manual_quote(quote, side, zone, cap):
         raise ValueError(f"{reason} exceeded the reviewed entry range. Review the latest quote.")
 
 
+def easy_structure(conn, quote, spec, now):
+    bars = fetch_bars(conn, SYMBOL, "M15", 50)
+    result = easy_trade_stops(bars, quote, spec, now, litefinance_session_gap)
+    if result["issue"]:
+        return result
+    opened = datetime.fromtimestamp(bars[-1]["time"], timezone.utc)
+    closed = datetime.fromtimestamp(bars[-1]["time"] + 900, timezone.utc)
+    receipt = conn.execute("""SELECT received_at FROM market_ingestion_events
+        WHERE symbol=%s AND timeframe='M15' AND candle_open=%s AND received_at >= %s
+        ORDER BY received_at DESC LIMIT 1""", (SYMBOL, opened, closed)).fetchone()
+    if not receipt or receipt[0].timestamp() > now:
+        return {"issue": "Latest M15 candle lacks a verified post-close receipt", "stops": {}}
+    if quote["quote_time"] < result["candle_close"]:
+        return {"issue": "Waiting for a quote after the latest M15 close", "stops": {}}
+    return result
+
+
 @api_view(["GET"])
 def manual_quote(request):
     scope = configuration()
@@ -128,13 +147,16 @@ def manual_quote(request):
         return Response({"detail": "EA order entry is disabled."}, status=403)
     try:
         with connection() as conn:
-            quote, spec = live_broker(conn, scope, time.time())
+            now = time.time()
+            quote, spec = live_broker(conn, scope, now)
+            structure = easy_structure(conn, quote, spec, now) if request.query_params.get("easy") == "1" else None
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=409)
     cost = manual_cost()
     adverse, favorable = manual_tolerances(spec, cost) if cost is not None else (None, None)
     return Response({
         "symbol": SYMBOL, "bid": quote["bid"], "ask": quote["ask"],
+        "easy_structure": structure,
         "quote_at": quote["quote_time"], "tick_size": spec["tick_size"],
         "balance": quote["balance"], "equity": quote["equity"], "currency": quote["currency"],
         "max_risk_percent": MANUAL_MAX_RISK,

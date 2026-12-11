@@ -117,3 +117,26 @@ class ManualSetupTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_easy_trade_structure_rejects_missing_or_stale_candles():
+    from assistant.manual_setup import easy_trade_stops
+    assert easy_trade_stops([], {}, {}, 1800, lambda *args: False)["stops"] == {}
+    bars = [{"time": i*900, "open": 100, "high": 102, "low": 98, "close": 100,
+             "source": "ea_utc"} for i in range(50)]
+    assert easy_trade_stops(bars, {}, {}, 51*900, lambda *args: False)["stops"] == {}
+
+
+def test_easy_trade_structure_uses_independent_confirmed_swings():
+    from assistant.manual_setup import easy_trade_stops
+    bars = [{"time": i*900, "open": 100, "high": 102, "low": 98, "close": 100,
+             "source": "ea_utc"} for i in range(50)]
+    bars[43]["low"] = 95
+    bars[44]["high"] = 105
+    quote = {"bid": 100, "ask": 100.1}
+    spec = {"tick_size": 0.01, "point": 0.01, "stops_level": 0}
+    result = easy_trade_stops(bars, quote, spec, 50*900, lambda *args: False)
+    assert result["stops"]["BUY"] < 95
+    assert result["stops"]["SELL"] > 105.1
+    bars[49]["low"] = 94
+    assert "BUY" not in easy_trade_stops(bars, quote, spec, 50*900, lambda *args: False)["stops"]

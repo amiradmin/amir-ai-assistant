@@ -240,3 +240,41 @@ def observe(setup, quote, now):
         outcome.update(status="TP2_OBSERVED", at=stamp, tp1_at=outcome["tp1_at"] or stamp)
     elif outcome["tp1_at"] is None and sign * (price - levels["tp1"]) >= 0:
         outcome["tp1_at"] = stamp
+
+
+def easy_trade_stops(bars, quote, spec, now, scheduled_gap):
+    """Direction-independent stops from verified closed M15 market structure."""
+    issue = check_bars(bars, STEP, now, scheduled_gap)
+    if issue:
+        return {"issue": issue, "stops": {}}
+    # Do not accept a previous candle during the ingestion grace period.
+    if bars[-1]["time"] + STEP != int(now // STEP) * STEP:
+        return {"issue": "Waiting for the latest closed M15 candle", "stops": {}}
+    volatility = atr(bars)
+    if not valid_price(volatility):
+        return {"issue": "M15 ATR is unavailable", "stops": {}}
+    spread = quote["ask"] - quote["bid"]
+    policy = Policy()
+    if spread > volatility * policy.max_spread_atr:
+        return {"issue": "Spread exceeds M15 ATR limit", "stops": {}}
+    tick = spec["tick_size"]
+    distance = spec["point"] * spec["stops_level"]
+    stops = {}
+    recent = bars[-35:]
+    for side, sign, key in (("BUY", 1, "low"), ("SELL", -1, "high")):
+        pivots = structure(recent, key, -sign)
+        if not pivots:
+            continue
+        index, level = pivots[-1]
+        # Reject a broken pivot; do not search for a tighter affordable stop.
+        if any(sign * (bar[key] - level) < 0 for bar in recent[index+1:]):
+            continue
+        exit_price = quote["bid"] if sign == 1 else quote["ask"]
+        if sign * (exit_price - level - (spread if sign == -1 else 0)) <= 0:
+            continue
+        raw = level - sign * volatility * policy.stop_atr + (spread if sign == -1 else 0)
+        stop = round((floor(raw/tick) if sign == 1 else ceil(raw/tick))*tick, 8)
+        if valid_price(stop) and sign * (exit_price-stop) > distance:
+            stops[side] = stop
+    return {"issue": None if stops else "No unbroken recent M15 swing is available",
+            "stops": stops, "atr": volatility, "candle_close": bars[-1]["time"] + STEP}
