@@ -1,6 +1,6 @@
 import React,{useState} from 'react';
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
-export default function PredictionVsActualChart({tf,points=[],error,diagnostics}){
+export default function PredictionVsActualChart({tf,points=[],error,diagnostics,recorded=false}){
  const [selected,setSelected]=useState(null);
  const rows=(Array.isArray(points)?points:[]).filter(p=>[p.predicted_close,p.actual_close,Date.parse(p.target_at)].every(Number.isFinite)).sort((a,b)=>Date.parse(a.target_at)-Date.parse(b.target_at)).slice(-40);
  const active=rows.find(p=>p.target_at===selected)||rows.at(-1);
@@ -12,7 +12,7 @@ export default function PredictionVsActualChart({tf,points=[],error,diagnostics}
  const mae=rows.length?rows.reduce((sum,p)=>sum+Math.abs(p.predicted_close-p.actual_close),0)/rows.length:null;
  return <div className="prediction-compare">
   <b>{tf} prediction vs actual</b>
-  {rows.length===0?<small>{error?'Comparison history unavailable.':'Not enough completed forecasts with 30 earlier matching observations. '+rows.length+' completed comparison(s).'}</small>:<>
+  {rows.length===0?<small>{error?'Comparison history unavailable.':recorded?'No completed recorded forecasts yet.':'Not enough completed forecasts with 30 earlier matching observations. '+rows.length+' completed comparison(s).'}</small>:<>
    <svg viewBox="0 0 320 150" role="img" aria-label={tf+' predicted versus actual closing prices'}>
     {[0,.5,1].map(f=>{const v=low+(high-low)*f;return <g key={f}><line x1="8" y1={y(v)} x2="258" y2={y(v)} stroke="#39404a" strokeDasharray="2 4"/><text x="316" y={y(v)+3} textAnchor="end" fontSize="9" fill="#a4b1c4">{fmt(v)}</text></g>})}
     <path d={path('predicted_close')} fill="none" stroke="#a78bfa" strokeWidth="2"/>
@@ -26,6 +26,6 @@ export default function PredictionVsActualChart({tf,points=[],error,diagnostics}
    <small>Mean absolute error: {fmt(mae)} USD/oz · {rows.length} completed forecasts.</small>
   </>}
   {rows.length<2 && diagnostics && <small>Completed verified windows: {diagnostics.completed_windows} · Earlier calibration: {Object.entries(diagnostics.calibration_counts||{}).map(([k,v])=>k+' '+v+'/'+diagnostics.minimum_samples).join(' · ')}{diagnostics.reference_mismatches>0?' · Unmatched reference closes: '+diagnostics.reference_mismatches:''}</small>}
-  <small>Walk-forward historical reconstruction, not logged live forecasts or direct AI price targets. Each estimate uses only earlier completed matching windows; actual prices use the close at the end of the next eligible M15-aligned horizon. Equally spaced observations, not a continuous time axis.</small>
+  <small>{recorded?'Recorded before the target close; actual values use verified completed windows. Equally spaced observations.':'Walk-forward historical reconstruction, not logged live forecasts or direct AI price targets. Each estimate uses only earlier completed matching windows; actual prices use the close at the end of the next eligible M15-aligned horizon. Equally spaced observations, not a continuous time axis.'}</small>
  </div>;
 }

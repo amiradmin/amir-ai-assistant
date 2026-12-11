@@ -12,5 +12,6 @@ CREATE TABLE IF NOT EXISTS ai_direct_forecasts (
  CHECK(issued_at>=origin AND issued_at<target),
  CHECK(low>0 AND low<=predicted_close AND predicted_close<=high AND reference_close>0)
 );
+ALTER TABLE ai_direct_forecasts ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS ai_direct_forecast_pending ON ai_direct_forecasts(target) WHERE actual_close IS NULL;
 """

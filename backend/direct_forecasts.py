@@ -11,6 +11,7 @@ from assistant.gemini.forecast import recent_features, HORIZONS
 from . import recovery
 
 PROVIDERS = ("gemini", "groq", "cloudflare")
+ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "ensemble")
 STEP = 900
 
 def utc(epoch):
@@ -104,12 +105,13 @@ def performance(request):
         results = {}
         for frame in HORIZONS:
             results[frame] = {}
-            for provider in PROVIDERS:
-                rows = conn.execute("""SELECT predicted_close,actual_close,reference_close,low,high,origin,target,issued_at,model
+            for provider in ALL_MODELS:
+                rows = conn.execute("""SELECT predicted_close,actual_close,reference_close,low,high,origin,target,issued_at,model,metadata
                     FROM ai_direct_forecasts WHERE provider=%s AND frame=%s ORDER BY origin DESC LIMIT 100""", (provider,frame)).fetchall()
                 complete = [r for r in rows if r[1] is not None]
                 results[frame][provider] = dict(metrics(complete), pending=sum(r[1] is None for r in rows),
-                    latest= dict(zip(("prediction","actual","reference","low","high","origin","target","issued_at","model"), rows[0])) if rows else None)
+                    series=[{"target_at":r[6].isoformat(),"predicted_close":r[0],"actual_close":r[1],"reference_close":r[2]} for r in reversed(complete[:40])],
+                    latest= dict(zip(("prediction","actual","reference","low","high","origin","target","issued_at","model","metadata"), rows[0])) if rows else None)
         return Response({"frames":results,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
 
 def main():

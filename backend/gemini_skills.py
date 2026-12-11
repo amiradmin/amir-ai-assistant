@@ -98,8 +98,11 @@ def skills(request,provider="gemini"):
             if synchronized:
                 # Separate committed snapshot transaction, serialized across provider calls.
                 with connection() as snapshot_conn:
+                    snapshot_conn.autocommit = True
+                    snapshot_conn.execute("SELECT pg_advisory_lock(847167)")
+                    snapshot_conn.autocommit = False
                     snapshot_conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    frozen = direct_forecasts.get_snapshot(snapshot_conn, now)
+                    frozen = direct_forecasts.get_snapshot(snapshot_conn, datetime.now(timezone.utc))
                 if frozen is None:
                     return Response({"reason":"FORECAST_DATA_NOT_READY",**meta},status=409)
             news, headline_items = due_headline_items(conn, provider, news_table, now, headline_refresh)
@@ -152,7 +155,7 @@ def skills(request,provider="gemini"):
         logging.getLogger(__name__).warning("Skill report %s validation failed: %s",provider,reason)
         return Response({"reason":"INVALID_REPORT","message":reason+". Previous report preserved.","retry_after":retry,**meta},status=503)
     except Exception as exc:
-        logging.getLogger(__name__).warning("Skill report %s failed: %s",provider,type(exc).__name__)
+        logging.getLogger(__name__).exception("Skill report %s failed: %s",provider,type(exc).__name__)
         return Response({"reason":"SKILL_REPORT_UNAVAILABLE","retry_after":retry,**meta},status=503)
 
 @api_view(["GET"])

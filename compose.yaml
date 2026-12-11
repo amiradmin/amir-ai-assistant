@@ -111,6 +111,24 @@ services:
     restart: unless-stopped
     mem_limit: 96m
     cpus: 0.25
+  model-forecast-worker:
+    <<: *common
+    command: ["python", "-m", "backend.model_forecasts"]
+    environment:
+      HOME: /tmp
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    cpus: 1
+    mem_limit: 768m
+    restart: unless-stopped
   forecast-evaluator:
     <<: *common
     command: ["python", "-m", "backend.direct_forecasts"]

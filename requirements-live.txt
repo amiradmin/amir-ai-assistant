@@ -3,3 +3,6 @@ Django>=5.2,<5.3
 djangorestframework>=3.16,<4
 gunicorn>=23,<24
 psycopg[binary]>=3.2,<4
+
+lightgbm>=4.5,<5
+xgboost-cpu>=2.1,<4
