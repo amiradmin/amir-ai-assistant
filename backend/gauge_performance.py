@@ -128,7 +128,7 @@ def summarize(samples):
     }
 
 
-def comparison_series(reports, candles, frame, now, reference_bars=None, diagnostics=None):
+def comparison_series(reports, candles, frame, now, reference_bars=None, diagnostics=None, limit=40):
     """Walk-forward reconstruction: only matured earlier windows calibrate each forecast.
     Reference is the report's verified close, never the future window's opening price.
     """
@@ -181,7 +181,33 @@ def comparison_series(reports, candles, frame, now, reference_bars=None, diagnos
     if diagnostics is not None:
         diagnostics.update(completed_windows=accepted, reference_mismatches=rejected_reference,
                            calibration_counts={key: len(values) for key, values in history.items()}, minimum_samples=MIN_SAMPLES)
-    return points[-40:]
+    return points if limit is None else points[-limit:]
+
+
+def synchronized_comparisons(series_by_provider, limit=40):
+    """Only identical target windows with identical realized prices are comparable."""
+    indexes = {
+        provider: {point["target_at"]: point for point in series_by_provider.get(provider, [])}
+        for provider in PROVIDERS
+    }
+    common = set.intersection(*(set(index) for index in indexes.values()))
+    rows = []
+    for target in sorted(common):
+        points = {provider: indexes[provider][target] for provider in PROVIDERS}
+        actual = points[PROVIDERS[0]]["actual_close"]
+        if not isfinite(actual) or actual <= 0 or any(
+            point["actual_close"] != actual or not isfinite(point["predicted_close"])
+            for point in points.values()
+        ):
+            continue
+        rows.append({"target_at": target, "actual_close": actual,
+                     "predictions": {provider: point["predicted_close"] for provider, point in points.items()},
+                     "created_at": {provider: point["created_at"] for provider, point in points.items()}})
+    rows = rows[-limit:]
+    return {"series": rows, "samples": len(rows),
+            "provider_counts": {provider: len(index) for provider, index in indexes.items()},
+            "mae": {provider: sum(abs(row["predictions"][provider] - row["actual_close"]) for row in rows) / len(rows)
+                    if rows else None for provider in PROVIDERS}}
 
 
 def calculate(conn, now):
@@ -225,6 +251,7 @@ def calculate(conn, now):
         reference_bars["H4"][int(at.timestamp()) + 14400] = close
     frames = {}
     providers = {provider: {} for provider in PROVIDERS}
+    all_series = {frame: {} for frame in ("M15", "H1", "H4")}
     for key, horizons in (("fundamental", ("Fundamental",)), ("technical", ("M15", "H1", "H4"))):
         saved = sorted(reports[key], key=lambda record: (record[0], record[1]))
         data = observations(saved, candles, horizons, now.timestamp())
@@ -236,21 +263,24 @@ def calculate(conn, now):
             if key == "technical":
                 for frame in horizons:
                     diagnostic = {}
-                    providers[provider][frame]["series"] = comparison_series(
-                        own_reports, candles, frame, now.timestamp(), reference_bars[frame], diagnostic)
+                    points = comparison_series(
+                        own_reports, candles, frame, now.timestamp(), reference_bars[frame], diagnostic, limit=None)
+                    all_series[frame][provider] = points
+                    providers[provider][frame]["series"] = points[-40:]
                     providers[provider][frame]["comparison_diagnostics"] = diagnostic
     return {"frames": frames, "providers": providers,
+            "synchronized": {frame: synchronized_comparisons(series) for frame, series in all_series.items()},
             "lookback_days": LOOKBACK_DAYS, "minimum_samples": MIN_SAMPLES}
 
 
 @api_view(["GET"])
 def performance(request):
     try:
-        result = cache.get("gauge-performance-v5")
+        result = cache.get("gauge-performance-v6")
         if result is None:
             with connection() as conn:
                 result = calculate(conn, datetime.now(timezone.utc))
-            cache.set("gauge-performance-v5", result, 300)
+            cache.set("gauge-performance-v6", result, 300)
     except Error:
         LOG.exception("Could not calculate gauge performance")
         return Response({"detail": "Historical gauge performance is unavailable"}, status=503)
