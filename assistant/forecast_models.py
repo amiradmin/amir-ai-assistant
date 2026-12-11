@@ -4,7 +4,7 @@ from statistics import median
 
 STEP = 900
 HORIZONS = {"M15": 900, "H1": 3600, "H4": 14400}
-MODELS = ("ridge", "lightgbm", "xgboost")
+MODELS = ("ridge", "lightgbm", "xgboost", "lstm", "gru")
 AI = ("gemini", "groq", "cloudflare")
 MIN_TRAIN = 300
 MIN_WEIGHT = 30
@@ -33,7 +33,7 @@ def features(bars):
             ((tail[-1][0]+STEP)//3600)%24]
 
 
-def training_examples(bars, horizon, cutoff):
+def training_examples(bars, horizon, cutoff, feature_fn=features):
     """Non-overlapping, contiguous label windows that have ended by cutoff."""
     x, y, ends = [], [], []
     count = horizon//STEP
@@ -45,7 +45,7 @@ def training_examples(bars, horizon, cutoff):
             continue
         if any(b[0]-a[0]!=STEP for a,b in zip(bars[i:i+count],bars[i+1:i+count+1])):
             continue
-        f = features(bars[i-31:i+1])
+        f = feature_fn(bars[i-31:i+1])
         actual = bars[i+count][4]
         if f is None or not isfinite(actual) or actual<=0:
             continue

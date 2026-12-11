@@ -121,13 +121,18 @@ services:
       PGDATABASE: amir
       PGUSER: amir
       PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      FORECAST_DEVICE: "${FORECAST_DEVICE:-auto}"
+      FORECAST_RETRAIN_SECONDS: "${FORECAST_RETRAIN_SECONDS:-21600}"
+      FORECAST_GPU_MEMORY_MB: "${FORECAST_GPU_MEMORY_MB:-1536}"
+      TF_NUM_INTRAOP_THREADS: "2"
+      TF_NUM_INTEROP_THREADS: "1"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
     depends_on:
       market-api:
         condition: service_healthy
     cpus: 1
-    mem_limit: 768m
+    mem_limit: 3g
     restart: unless-stopped
   forecast-evaluator:
     <<: *common

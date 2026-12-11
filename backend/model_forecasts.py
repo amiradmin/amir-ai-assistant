@@ -6,6 +6,8 @@ from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection
 from assistant.forecast_models import features, training_examples, fit_predict, ensemble_weights, MODELS, AI, HORIZONS
 
+from assistant.forecast_cache import train_cached, sequence, NEURAL
+
 LOG=logging.getLogger(__name__)
 
 
@@ -75,19 +77,33 @@ def cycle(conn, now):
             continue
         if all((name,frame) in existing for name in MODELS):
             continue
-        x,y,_=training_examples(rows,horizon,cutoff)
+        datasets={}
+        neural_current=sequence(rows[-32:])
         for name in MODELS:
             if (name,frame) in existing or datetime.now(timezone.utc)>=target:
                 continue
             try:
-                forecast=fit_predict(name,x,y,current,reference)
+                neural=name in NEURAL
+                if neural not in datasets:
+                    datasets[neural]=training_examples(rows,horizon,cutoff,sequence if neural else features)[:2]
+                x,y=datasets[neural]
+                def progress(**payload):
+                    # Separate transaction so dashboard sees progress during training.
+                    with connection() as status_conn:
+                        status_conn.execute("""INSERT INTO ai_model_training_status(model,frame,updated_at,payload)
+                            VALUES(%s,%s,clock_timestamp(),%s) ON CONFLICT(model,frame)
+                            DO UPDATE SET updated_at=EXCLUDED.updated_at,payload=EXCLUDED.payload""",
+                            (name,frame,Jsonb(payload)))
+                forecast=train_cached(name,frame,x,y,neural_current if neural else current,reference,cutoff,progress)
                 if forecast:
-                    insert(conn,name,frame,origin,target,reference,forecast,name+"-v1",
+                    insert(conn,name,frame,origin,target,reference,forecast,name+"-v2",
                            {k:v for k,v in forecast.items() if k not in ("low","high","predicted_close")})
                     conn.commit()
             except Exception:
                 conn.rollback()
                 LOG.exception("Experimental %s %s forecast failed",name,frame)
+                with connection() as status_conn:
+                    status_conn.execute("""INSERT INTO ai_model_training_status(model,frame,updated_at,payload) VALUES(%s,%s,clock_timestamp(),%s) ON CONFLICT(model,frame) DO UPDATE SET updated_at=EXCLUDED.updated_at,payload=EXCLUDED.payload""",(name,frame,Jsonb({"state":"FAILED"})))
 
 
 def main():

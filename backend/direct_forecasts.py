@@ -11,7 +11,7 @@ from assistant.gemini.forecast import recent_features, HORIZONS
 from . import recovery
 
 PROVIDERS = ("gemini", "groq", "cloudflare")
-ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "ensemble")
+ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "lstm", "gru", "ensemble")
 STEP = 900
 
 def utc(epoch):
@@ -112,7 +112,11 @@ def performance(request):
                 results[frame][provider] = dict(metrics(complete), pending=sum(r[1] is None for r in rows),
                     series=[{"target_at":r[6].isoformat(),"predicted_close":r[0],"actual_close":r[1],"reference_close":r[2]} for r in reversed(complete[:40])],
                     latest= dict(zip(("prediction","actual","reference","low","high","origin","target","issued_at","model","metadata"), rows[0])) if rows else None)
-        return Response({"frames":results,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
+        training={frame:{} for frame in HORIZONS}
+        for model,frame,updated,payload in conn.execute("SELECT model,frame,updated_at,payload FROM ai_model_training_status"):
+            if frame in training:
+                training[frame][model]=dict(payload,updated_at=updated.isoformat())
+        return Response({"training":training,"frames":results,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
 
 def main():
     import time, logging
