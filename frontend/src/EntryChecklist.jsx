@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
-import { STATUS_LABEL, positionSize, manualRiskMetrics, manualEntryZone, minimumTradeRisk, calculateQuickOrder } from './manualSetup.js';
+import { STATUS_LABEL, positionSize, manualRiskMetrics, manualEntryZone, minimumTradeRisk } from './manualSetup.js';
 import { EntryOrderButton } from './EntryOrderButton';
 
 const TIMEFRAMES = ['M15', 'H1'];
@@ -98,15 +98,13 @@ function manualRequestId() {
   return (high & 0xfffff) * 0x100000000 + low + 1;
 }
 
-function ManualOrderFields({ quote, issue, quick, data }) {
+function ManualOrderFields({ quote, issue }) {
   const [id, setId] = useState(manualRequestId);
   const [direction, setDirection] = useState('');
   const [volumeOverride, setVolumeOverride] = useState(null);
   const [stop, setStop] = useState('');
   const [targetOverride, setTargetOverride] = useState(null);
   const [risk, setRisk] = useState('0.5');
-  const [rr, setRr] = useState('1.5');
-  const [frozen, setFrozen] = useState(null);
   const maxRisk = quote?.max_risk_percent ?? 0.5;
   const sell = direction === 'SELL';
   const exitQuote = sell ? quote?.ask : quote?.bid;
@@ -117,80 +115,30 @@ function ManualOrderFields({ quote, issue, quick, data }) {
   let autoTarget = '';
   if (hasDirection && !stopIssue && +stop > 0 && Number.isFinite(entry) && quote.tick_size > 0) {
     const distance = Math.abs(entry - Number(stop));
-    const raw = entry + (sell ? -1 : 1) * (quick ? Number(rr) : 1.5) * distance;
+    const raw = entry + (sell ? -1 : 1) * 1.5 * distance;
     const ticks = sell ? Math.floor(raw / quote.tick_size) : Math.ceil(raw / quote.tick_size);
     if (ticks > 0) autoTarget = fieldNumber(ticks * quote.tick_size);
   }
-  const target = frozen?.target ?? (quick ? autoTarget : targetOverride ?? autoTarget);
+  const target = targetOverride ?? autoTarget;
   const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= maxRisk
     && Boolean(manualEntryZone(quote, direction)) && Number.isFinite(entry);
   const suggestedVolume = sizingReady ? positionSize({
     balance: Math.min(quote.balance, quote.equity), risk: +risk, currency: quote.currency, spec: quote,
     levels: { zone: manualEntryZone(quote, direction), stop: +stop, cost: quote.cost },
   }) : null;
-  const volume = frozen?.volume ?? (quick ? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume)) : volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume)));
+  const volume = volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume));
   const targetIssue = hasDirection && +target > 0 && (sell ? +target >= exitQuote : +target <= exitQuote)
     ? `Take Profit must be ${sell ? 'below the Ask' : 'above the Bid'} for a ${sell ? 'sell' : 'buy'}.` : '';
   const metrics = manualRiskMetrics({ quote, direction, volume: +volume, stop: +stop, target: +target, risk: +risk });
   const valid = !stopIssue && !targetIssue && Boolean(metrics && !metrics.issue);
   const affordability = minimumTradeRisk(quote, direction, +stop, +risk);
-  const setup = data?.setup;
-  const structuralStop = data?.status === 'ENTRY_CONFIRMED' && setup?.direction === direction
-    && Number.isFinite(setup?.levels?.stop) && (sell ? setup.levels.stop > exitQuote : setup.levels.stop < exitQuote)
-    ? setup.levels.stop : null;
   const money = value => Number.isFinite(value) ? value.toFixed(2) + ' ' + (quote?.currency ?? '') : '—';
-  function change(fn, value) { setFrozen(null); fn(value); }
   return <>
-    <p>{quick ? 'Choose direction, risk and a structural stop. Volume and target are calculated for you.' : 'Choose Buy or Sell and enter your own order values.'} Manual entry is independent of the AI setup.</p>
+    <p>Choose Buy or Sell and enter your own order values. Manual entry is independent of the AI setup.</p>
     <p role="status">{issue || (quote
       ? `XAUUSD · Bid ${fieldNumber(quote.bid)} · Ask ${fieldNumber(quote.ask)}`
       : 'Checking the live MT5 quote…')}</p>
-    {quick ? <div className="quick-trade">
-      <div className="entry-alignment"><dl>
-        <div><dt>Account balance</dt><dd>{money(quote?.balance)}</dd></div>
-        <div><dt>Market entry</dt><dd>{hasDirection ? fieldNumber(entry) : 'Choose direction'}</dd></div>
-      </dl></div>
-      <h4>1. Direction</h4>
-      <div className="manual-buttons" role="group" aria-label="Trade direction">
-        {['BUY','SELL'].map(side => <button type="button" key={side} aria-pressed={direction === side}
-          className={side === 'BUY' ? 'green' : 'red'} onClick={() => change(setDirection, side)}>{side === 'BUY' ? '↑ BUY' : '↓ SELL'}</button>)}
-      </div>
-      <h4>2. Maximum risk</h4>
-      <div className="manual-buttons" role="group" aria-label="Risk budget">
-        {[0.25, 0.5, 0.75, 1].filter(value => value <= maxRisk).map(value =>
-          <button type="button" key={value} aria-pressed={+risk === value} onClick={() => change(setRisk, String(value))}>
-            {value}% · {money(Math.min(quote?.balance ?? NaN, quote?.equity ?? NaN) * value / 100)}
-          </button>)}
-      </div>
-      <div className="manual-inputs mt5-order-values">
-        <label>3. Stop Loss <input type="number" min="0" step={quote?.tick_size ?? 'any'} value={stop}
-          placeholder="Enter structural stop price" onChange={event => change(setStop, event.target.value)}/></label>
-        <label>4. Target reward/risk (before costs) <select value={rr} onChange={event => change(setRr, event.target.value)}>
-          {['1','1.5','2','3'].map(value => <option key={value} value={value}>1:{value}</option>)}
-        </select></label>
-      </div>
-      {structuralStop !== null && <p>Confirmed AI setup structural stop: {fieldNumber(structuralStop)}. <button type="button" onClick={() => change(setStop, fieldNumber(structuralStop))}>Use setup stop</button></p>}
-      {affordability && <div className="entry-alignment">
-        <h4>Can this trade fit your budget?</h4>
-        <dl>
-          <div><dt>Minimum broker volume</dt><dd>{affordability.volume} lots</dd></div>
-          <div><dt>Minimum estimated loss</dt><dd>{money(affordability.loss)}</dd></div>
-          <div><dt>Minimum required risk</dt><dd>{affordability.minRisk.toFixed(2)}%</dd></div>
-          <div><dt>Selected risk budget</dt><dd>{money(affordability.budget)}</dd></div>
-          <div><dt>Maximum affordable stop distance at minimum lot</dt><dd>{fieldNumber(affordability.maxDistance)}</dd></div>
-        </dl>
-        {!affordability.affordable && <p role="status" className="red">{affordability.exceedsCap
-          ? 'No trade fits the 1% system cap with this stop and current quote.'
-          : 'The minimum broker lot exceeds your selected risk budget.'} Keep a technically justified stop; skip this trade if it does not fit.</p>}
-      </div>}
-      <div className="entry-alignment"><h4>Calculated order</h4><dl>
-        <div><dt>Volume (lots)</dt><dd>{volume || (affordability && !affordability.affordable ? "Not affordable" : "—")}</dd></div>
-        <div><dt>Take Profit</dt><dd>{target || '—'}</dd></div>
-        <div><dt>Estimated maximum loss</dt><dd>{money(metrics?.loss)}</dd></div>
-        <div><dt>Estimated net profit</dt><dd>{money(metrics?.profit)}</dd></div>
-      </dl></div>
-      {frozen && <p>Order values fixed for review. <button type="button" onClick={() => setFrozen(null)}>Recalculate from live price</button></p>}
-    </div> : <div className="manual-inputs mt5-order-values">
+    <div className="manual-inputs mt5-order-values">
       <label>MT5 account balance {quote?.currency && `(${quote.currency})`} <input type="number"
         value={quote?.balance ?? ''} placeholder="Waiting for MT5" readOnly/></label>
       <label>Direction <select value={direction} onChange={event => setDirection(event.target.value)}>
@@ -206,8 +154,8 @@ function ManualOrderFields({ quote, issue, quick, data }) {
         onChange={event => setTargetOverride(event.target.value)}/></label>
       <label>Risk % <input type="number" min="0" max={maxRisk} step="any" value={risk}
         onChange={event => setRisk(event.target.value)}/></label>
-    </div>}
-    <details open={!quick}><summary>Detailed risk calculations</summary>
+    </div>
+    <details open><summary>Detailed risk calculations</summary>
     <div className="entry-alignment" aria-label="Live manual order risk">
       <h4>Live position risk</h4>
       <dl>
@@ -224,11 +172,11 @@ function ManualOrderFields({ quote, issue, quick, data }) {
     </details>
     <p role="status" className={metrics?.issue ? "red" : undefined}>{metrics?.issue || (valid ? "Order fits the estimated risk budget." : affordability && !affordability.affordable ? "Order unavailable at the selected risk." : "Choose direction, risk and stop to calculate an order.")}</p>
     <small>Manual risk limit per order {maxRisk}%. Risk above 0.5% requires AmirCommandEA 4.21.</small>
-    {!quick && suggestedVolume !== null && <p>{volumeOverride === null
+    {suggestedVolume !== null && <p>{volumeOverride === null
       ? 'Suggested volume uses your risk budget and rounds down to a broker lot size.'
       : <button type="button" onClick={() => setVolumeOverride(null)}>Use suggested volume</button>}</p>}
-    {!quick && sizingReady && suggestedVolume === null && <p>No broker lot size fits the entered risk budget.</p>}
-    {!quick && autoTarget && <p>{targetOverride === null
+    {sizingReady && suggestedVolume === null && <p>No broker lot size fits the entered risk budget.</p>}
+    {autoTarget && <p>{targetOverride === null
       ? 'Suggested Take Profit uses 1.5 × the entry-to-stop distance before costs.'
       : <button type="button" onClick={() => setTargetOverride(null)}>Use suggested Take Profit</button>}</p>}
     {stopIssue && <p id="manual-stop-issue" className="red">{stopIssue}</p>}
@@ -236,10 +184,8 @@ function ManualOrderFields({ quote, issue, quick, data }) {
     <EntryOrderButton key={id} provider="manual" setup={{ id, symbol: 'XAUUSD_l', direction }}
       ready={Boolean(quote && direction)} orderValid={valid} volume={+volume} stop={+stop}
       target={+target} risk={+risk} maxRisk={maxRisk} quote={quote}
-      calculateReview={quick ? fresh => calculateQuickOrder(fresh, direction, +stop, +risk, +rr) : undefined}
-      onPrepared={quick ? calculated => setFrozen({ volume: fieldNumber(calculated.volume), target: fieldNumber(calculated.target) }) : undefined}
       onNewOrder={(retry) => {
-        setId(manualRequestId()); setFrozen(retry && quick ? { volume: String(retry.volume), target: String(retry.target) } : null);
+        setId(manualRequestId());
         if (retry) {
           setDirection(retry.direction); setVolumeOverride(String(retry.volume)); setStop(String(retry.stop));
           setTargetOverride(String(retry.target)); setRisk(String(retry.risk));
@@ -248,84 +194,8 @@ function ManualOrderFields({ quote, issue, quick, data }) {
   </>;
 }
 
-function EasyTradeFields({ quote, issue, active }) {
-  const [risk, setRisk] = useState(0.5);
-  const [direction, setDirection] = useState('');
-  const [id, setId] = useState(manualRequestId);
-  const [prepared, setPrepared] = useState(null);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
-  const maxRisk = quote?.max_risk_percent ?? 0.5;
-  const capital = Math.min(quote?.balance ?? NaN, quote?.equity ?? NaN);
-  const money = n => Number.isFinite(n) ? n.toFixed(2) + ' ' + (quote?.currency ?? '') : '—';
-  const structure = quote?.easy_structure;
-  const current = prepared && prepared.direction === direction && prepared.risk === risk &&
-    structure && !structure.issue && structure.candle_close === prepared.candleClose &&
-    structure.stops?.[direction] === prepared.stop ? prepared : null;
-  const liveMetrics = current && manualRiskMetrics({quote, direction, volume:current.volume, stop:current.stop, target:current.target,risk});
-  const stop = structure?.stops?.[direction];
-  const affordability = Number.isFinite(stop) ? minimumTradeRisk(quote,direction,stop,risk) : null;
-  async function prepare(side) {
-    if (pending || prepared) return;
-    setDirection(side); setError('');
-    setPending(true);
-    try {
-      const response = await fetch('/api/manual-entry/quote?easy=1',{cache:'no-store'});
-      const fresh = await response.json();
-      if (!response.ok) throw new Error(fresh.detail || 'MT5 quote unavailable.');
-      const structure = fresh.easy_structure;
-      const structural = structure?.stops?.[side];
-      if (structure?.issue || !Number.isFinite(structural)) throw new Error(structure?.issue || 'No unbroken M15 swing for this direction.');
-      const order = calculateQuickOrder(fresh,side,structural,risk,1.5);
-      if (!order) {
-        const minimum = minimumTradeRisk(fresh,side,structural,risk);
-        throw new Error(minimum && !minimum.affordable ? 'Minimum lot requires '+minimum.minRisk.toFixed(2)+'% risk. No order fits your selected budget.' : 'The latest quote cannot support this structural stop and target.');
-      }
-      setPrepared({ ...order, quote:fresh, direction:side, stop:structural, risk, candleClose:structure.candle_close });
-    } catch (e) {setError(e.message || 'Could not prepare order.');}
-    finally {setPending(false);}
-  }
-  return <div className="quick-trade">
-    <p>Choose a maximum loss budget, then Buy or Sell. Stops use recent verified M15 swings and an ATR buffer, independently of AI direction. Nothing is sent until you confirm.</p>
-    <div className="entry-alignment"><dl>
-      <div><dt>Account balance</dt><dd>{money(quote?.balance)}</dd></div>
-      <div><dt>Maximum loss budget</dt><dd>{money(capital*risk/100)}</dd></div>
-      <div><dt>Live Bid / Ask</dt><dd>{quote ? fieldNumber(quote.bid)+' / '+fieldNumber(quote.ask) : '—'}</dd></div>
-    </dl></div>
-    <h4>Maximum risk</h4>
-    <div className="manual-buttons" role="group" aria-label="Easy Trade risk">
-      {[0.25,0.5,0.75,1].filter(r=>r<=maxRisk).map(r=><button type="button" key={r} disabled={pending || !!prepared} aria-pressed={risk===r}
-        onClick={()=>{setRisk(r);setError('');}}>{r}% · {money(capital*r/100)}</button>)}
-    </div>
-    <p>{issue || structure?.issue || (structure ? 'M15 structural stops: BUY '+fieldNumber(structure.stops?.BUY)+' / SELL '+fieldNumber(structure.stops?.SELL) : 'Waiting for verified M15 market structure.')}</p>
-    <div className="manual-buttons" role="group" aria-label="Prepare trade direction">
-      {['SELL','BUY'].map(side=><button type="button" key={side} className={side==='BUY'?'green':'red'}
-        disabled={!active || !quote || pending || !!prepared || risk>maxRisk} onClick={()=>prepare(side)}>{side==='BUY'?'↑ BUY':'↓ SELL'}</button>)}
-    </div>
-    {pending && <p role="status">Checking latest quote and calculating order…</p>}
-    {error && <p role="alert" className="red">{error}</p>}
-    {affordability && !affordability.affordable && <p className="red">Minimum estimated loss {money(affordability.loss)} ({affordability.minRisk.toFixed(2)}%). Selected budget {money(affordability.budget)}.</p>}
-    {prepared && <div className="entry-alignment">
-      <h4>Review prepared {prepared.direction} order</h4><dl>
-        <div><dt>Volume</dt><dd>{prepared.volume} lots</dd></div>
-        <div><dt>Stop Loss</dt><dd>{fieldNumber(prepared.stop)}</dd></div>
-        <div><dt>Take Profit (1:1.5 before costs)</dt><dd>{fieldNumber(prepared.target)}</dd></div>
-        <div><dt>Estimated maximum loss</dt><dd>{money(prepared.metrics.loss)}</dd></div>
-        <div><dt>Estimated net profit</dt><dd>{money(prepared.metrics.profit)}</dd></div>
-      </dl>
-      {!current && <p className="red">Market structure changed or is unavailable. Cancel and prepare a fresh review.</p>}
-      <EntryOrderButton key={id} provider="manual" setup={{id,symbol:prepared.quote.symbol || 'XAUUSD_l',direction:prepared.direction}}
-        ready={Boolean(active && current && quote)} orderValid={Boolean(liveMetrics && !liveMetrics.issue)}
-        volume={prepared.volume} stop={prepared.stop} target={prepared.target} risk={prepared.risk} maxRisk={maxRisk}
-        quote={quote} initialReviewedQuote={prepared.quote} easy
-        onNewOrder={()=>{setId(manualRequestId());setPrepared(null);setDirection('');setError('');}}
-        onCancelReview={()=>{setPrepared(null);setDirection('');setError('');}}/>
-    </div>}
-  </div>;
-}
-
 function Mt5Order({ provider, data, newsBlock }) {
-  const [mode, setMode] = useState('easy');
+  const [mode, setMode] = useState('advanced');
   const [open, setOpen] = useState(false);
   const [quote, setQuote] = useState(null);
   const [issue, setIssue] = useState('');
@@ -335,7 +205,7 @@ function Mt5Order({ provider, data, newsBlock }) {
     const controller = new AbortController();
     async function update() {
       try {
-        const response = await fetch('/api/manual-entry/quote?easy=1', { signal: controller.signal, cache: 'no-store' });
+        const response = await fetch('/api/manual-entry/quote', { signal: controller.signal, cache: 'no-store' });
         const data = await response.json();
         if (controller.signal.aborted) return;
         setQuote(response.ok ? data : null);
@@ -355,14 +225,11 @@ function Mt5Order({ provider, data, newsBlock }) {
   return <details className="entry-order mt5-entry" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Open position in MT5</strong></summary>
     <div className="manual-buttons mt5-order-values" role="group" aria-label="Entry mode">
-      <button type="button" aria-pressed={mode === 'easy'} onClick={() => setMode('easy')}>Easy Trade</button>
-      <button type="button" aria-pressed={mode === 'quick'} onClick={() => setMode('quick')}>Quick Trade</button>
-      <button type="button" aria-pressed={mode === 'advanced'} onClick={() => setMode('advanced')}>Advanced manual entry</button>
+      <button type="button" aria-pressed={mode === 'advanced'} onClick={() => setMode('advanced')}>Manual Entry</button>
       <button type="button" aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>AI setup</button>
     </div>
     <div hidden={mode !== 'ai'}><OrderFields key={provider} provider={provider} data={data} newsBlock={newsBlock} quote={quote}/></div>
-    <div hidden={mode !== 'easy'}><EasyTradeFields quote={quote} issue={issue} data={data} newsBlock={newsBlock} active={mode === 'easy' && open}/></div>
-    <div hidden={mode !== 'quick' && mode !== 'advanced'}><ManualOrderFields quote={quote} issue={issue} quick={mode === 'quick'} data={data}/></div>
+    <div hidden={mode !== 'advanced'}><ManualOrderFields quote={quote} issue={issue}/></div>
   </details>;
 }
 
