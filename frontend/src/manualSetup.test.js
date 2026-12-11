@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chartLevels, newEvents, positionSize, manualRiskMetrics } from './manualSetup.js';
+import { chartLevels, newEvents, positionSize, manualRiskMetrics, manualEntryZone } from './manualSetup.js';
 
 test('alerts are keyed by setup and transition, ignoring old history', () => {
   const events = [{ status: 'WAIT_FOR_RETEST', at: 1 }, { status: 'ENTRY_CONFIRMED', at: 3 }];
@@ -49,4 +49,13 @@ test('manual risk handles sell orders, missing data and invalid lot sizes', () =
   assert.match(manualRiskMetrics({ ...manualOrder, volume: 0.015 }).issue, /broker lot/);
   assert.match(manualRiskMetrics({ ...manualOrder, risk: 2 }).issue, /manual order limit/);
   assert.match(manualRiskMetrics({ ...manualOrder, stop: 99.9 }).issue, /price increment/);
+});
+
+test('manual entry range allows bounded favorable moves without increasing adverse risk', () => {
+  const quote = { ...manualQuote, favorable_tolerance: 1 };
+  assert.deepEqual(manualEntryZone(quote, 'BUY'), [99, 100.25]);
+  assert.deepEqual(manualEntryZone(quote, 'SELL'), [99.5, 100.75]);
+  assert.equal(manualRiskMetrics({ ...manualOrder, quote }).loss, 2.5);
+  assert.match(manualRiskMetrics({ ...manualOrder, quote, stop: 99.5 }).issue, /bracket/);
+  assert.equal(manualEntryZone(null, 'BUY'), null);
 });

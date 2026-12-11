@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { manualEntryZone, manualRiskMetrics } from './manualSetup.js';
 
 const STATE = {
   QUEUED: 'Waiting for AmirCommandEA.',
@@ -24,14 +25,20 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(null);
   const [reviewing, setReviewing] = useState(false);
+  const [submitted, setSubmitted] = useState(null);
   const manual = provider === 'manual';
   const reviewKey = JSON.stringify([setup?.id, setup?.direction, volume, stop, target, risk]);
   const reviewedQuote = reviewed?.key === reviewKey ? reviewed.quote : null;
-  const reviewValid = !manual || Boolean(setup && reviewedQuote && quote &&
-    Number.isFinite(reviewedQuote.entry_tolerance) &&
-    Math.abs((setup.direction === 'BUY' ? quote.ask : quote.bid) -
-      (setup.direction === 'BUY' ? reviewedQuote.ask : reviewedQuote.bid)) <= reviewedQuote.entry_tolerance &&
-    quote.ask - quote.bid <= reviewedQuote.ask - reviewedQuote.bid + reviewedQuote.tick_size &&
+  const zone = manualEntryZone(reviewedQuote, setup?.direction);
+  const currentEntry = setup?.direction === 'BUY' ? quote?.ask : quote?.bid;
+  const reviewedMetrics = manual && reviewedQuote ? manualRiskMetrics({
+    quote: reviewedQuote, direction: setup?.direction, volume, stop, target, risk,
+  }) : null;
+  const reviewValid = !manual || Boolean(setup && reviewedQuote && quote && zone &&
+    reviewedMetrics && !reviewedMetrics.issue &&
+    currentEntry >= zone[0] && currentEntry <= zone[1] &&
+    quote.ask - quote.bid <= reviewedQuote.ask - reviewedQuote.bid + reviewedQuote.tick_size + 1e-9 &&
+    Date.now() / 1000 - reviewedQuote.quote_at >= 0 &&
     Date.now() / 1000 - reviewedQuote.quote_at <= 30);
 
   async function reviewLatestQuote() {
@@ -43,6 +50,8 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
       const response = await fetch('/api/manual-entry/quote', { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail ?? 'MT5 quote unavailable.');
+      const metrics = manualRiskMetrics({ quote: data, direction: setup.direction, volume, stop, target, risk });
+      if (!metrics || metrics.issue) throw new Error(metrics?.issue || 'Fresh quote cannot validate the order.');
       setReviewed({ key: reviewKey, quote: data });
     } catch (error) {
       setMessage(error.message || 'MT5 quote unavailable.');
@@ -98,6 +107,7 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
     ].join('\n');
     if (!window.confirm('Send this market order to the configured ' + mode + ' MT5 account?\n\n' + summary)) return;
     setBusy(true);
+    setSubmitted({ direction: setup.direction, volume, stop, target, risk });
     setMessage('');
     try {
       const response = await fetch('/api/manual-entry', {
@@ -125,12 +135,12 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   return <div className="manual-buttons">
     {manual && !command && <button type="button" disabled={!setup || reviewing || busy || !ready || !orderValid || risk <= 0 || risk > maxRisk}
       onClick={reviewLatestQuote}>{reviewing ? 'Reviewing…' : 'Review latest quote'}</button>}
-    {manual && reviewedQuote && <span>Reviewed Bid {reviewedQuote.bid} · Ask {reviewedQuote.ask}</span>}
+    {manual && reviewedQuote && <span>Reviewed Bid {reviewedQuote.bid} · Ask {reviewedQuote.ask}{zone && ' · Allowed entry ' + zone.map(n => n.toFixed(2)).join('–')}</span>}
     {manual && !reviewValid && !command && <span>Review the latest quote before submitting.</span>}
     <button type="button" disabled={!setup || Boolean(eaProblem) || !ready || !orderValid || !reviewValid || reviewing || risk <= 0 || risk > maxRisk || busy || !!command}
       onClick={submit}>{busy ? 'Submitting…' : 'Open position via AmirCommandEA'}</button>
     {onNewOrder && ['FILLED', 'REJECTED', 'EXPIRED'].includes(command?.state) &&
-      <button type="button" onClick={onNewOrder}>New manual order</button>}
+      <button type="button" onClick={() => onNewOrder(command.state === 'FILLED' ? null : submitted)}>{command.state === 'FILLED' ? 'New manual order' : 'Review and retry (keep values)'}</button>}
     <span role="status">
       {eaProblem}
       {enabled && ready && risk > maxRisk && `Risk must be at most ${maxRisk}% for this order mode.`}

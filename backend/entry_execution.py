@@ -87,14 +87,25 @@ def manual_cost():
         return None
 
 
+def manual_tolerances(spec, cost):
+    adverse = max(spec["tick_size"], cost / 2)
+    try:
+        favorable = float(os.getenv("AMIR_MANUAL_FAVORABLE_DEVIATION", "1.0"))
+        if not math.isfinite(favorable) or not 0 <= favorable <= 5:
+            raise ValueError()
+    except ValueError:
+        favorable = adverse
+    return adverse, max(adverse, favorable)
+
+
 def manual_context(conn, scope, side, bid, ask, now):
     quote, spec = live_broker(conn, scope, now)
     cost = manual_cost()
     if cost is None:
         raise ValueError("Configure the broker’s round-trip costs before using manual entry.")
-    tolerance = max(spec["tick_size"], cost / 2)
+    adverse, favorable = manual_tolerances(spec, cost)
     price = ask if side == "BUY" else bid
-    zone = [price - tolerance, price + tolerance]
+    zone = [price - favorable, price + adverse] if side == "BUY" else [price - adverse, price + favorable]
     cap = min(ask - bid, quote["ask"] - quote["bid"]) + spec["tick_size"]
     return {"direction": side, "expires_at": now + TTL,
             "levels": {"zone": zone, "cost": cost}}, quote, spec, cap
@@ -102,8 +113,12 @@ def manual_context(conn, scope, side, bid, ask, now):
 
 def check_manual_quote(quote, side, zone, cap):
     price = quote["ask"] if side == "BUY" else quote["bid"]
-    if not zone[0] <= price <= zone[1] or quote["ask"] - quote["bid"] > cap:
-        raise ValueError("The quote or spread moved since review. Review the latest quote.")
+    if quote["ask"] - quote["bid"] > cap + 1e-9:
+        raise ValueError("Spread widened beyond the reviewed limit. Review the latest quote.")
+    if not zone[0] <= price <= zone[1]:
+        adverse = price > zone[1] if side == "BUY" else price < zone[0]
+        reason = "Unfavorable price movement" if adverse else "Favorable price movement"
+        raise ValueError(f"{reason} exceeded the reviewed entry range. Review the latest quote.")
 
 
 @api_view(["GET"])
@@ -117,12 +132,14 @@ def manual_quote(request):
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=409)
     cost = manual_cost()
+    adverse, favorable = manual_tolerances(spec, cost) if cost is not None else (None, None)
     return Response({
         "symbol": SYMBOL, "bid": quote["bid"], "ask": quote["ask"],
         "quote_at": quote["quote_time"], "tick_size": spec["tick_size"],
         "balance": quote["balance"], "equity": quote["equity"], "currency": quote["currency"],
         "max_risk_percent": MANUAL_MAX_RISK,
-        "cost": cost, "entry_tolerance": max(spec["tick_size"], cost / 2) if cost is not None else None,
+        "cost": cost, "entry_tolerance": adverse, "favorable_tolerance": favorable,
+        "min_stop_distance": spec["point"] * spec["stops_level"],
         "contract_size": spec["contract_size"], "tick_value_loss": spec["tick_value_loss"],
         "volume_min": spec["volume_min"], "volume_max": spec["volume_max"], "volume_step": spec["volume_step"],
     })

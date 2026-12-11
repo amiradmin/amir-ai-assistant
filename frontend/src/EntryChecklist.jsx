@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
-import { STATUS_LABEL, positionSize, manualRiskMetrics } from './manualSetup.js';
+import { STATUS_LABEL, positionSize, manualRiskMetrics, manualEntryZone } from './manualSetup.js';
 import { EntryOrderButton } from './EntryOrderButton';
 
 const TIMEFRAMES = ['M15', 'H1'];
@@ -121,10 +121,10 @@ function ManualOrderFields({ quote, issue }) {
   }
   const target = targetOverride ?? autoTarget;
   const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= maxRisk
-    && Number.isFinite(quote.entry_tolerance) && Number.isFinite(entry);
+    && Boolean(manualEntryZone(quote, direction)) && Number.isFinite(entry);
   const suggestedVolume = sizingReady ? positionSize({
     balance: Math.min(quote.balance, quote.equity), risk: +risk, currency: quote.currency, spec: quote,
-    levels: { zone: [entry - quote.entry_tolerance, entry + quote.entry_tolerance], stop: +stop, cost: quote.cost },
+    levels: { zone: manualEntryZone(quote, direction), stop: +stop, cost: quote.cost },
   }) : null;
   const volume = volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume));
   const targetIssue = hasDirection && +target > 0 && (sell ? +target >= exitQuote : +target <= exitQuote)
@@ -179,8 +179,12 @@ function ManualOrderFields({ quote, issue }) {
     {targetIssue && <p id="manual-target-issue" className="red">{targetIssue}</p>}
     <EntryOrderButton key={id} provider="manual" setup={{ id, symbol: 'XAUUSD_l', direction }}
       ready={Boolean(quote && direction)} orderValid={valid} volume={+volume} stop={+stop}
-      target={+target} risk={+risk} maxRisk={maxRisk} quote={quote} onNewOrder={() => {
-        setId(manualRequestId()); setDirection(''); setVolumeOverride(null); setStop(''); setTargetOverride(null);
+      target={+target} risk={+risk} maxRisk={maxRisk} quote={quote} onNewOrder={(retry) => {
+        setId(manualRequestId());
+        if (retry) {
+          setDirection(retry.direction); setVolumeOverride(String(retry.volume)); setStop(String(retry.stop));
+          setTargetOverride(String(retry.target)); setRisk(String(retry.risk));
+        } else { setDirection(''); setVolumeOverride(null); setStop(''); setTargetOverride(null); }
       }}/>
   </>;
 }
