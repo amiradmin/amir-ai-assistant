@@ -17,7 +17,9 @@ from .manual_setup import PROVIDERS, quote_and_specification
 from .market_calendar import POST_RELEASE_WINDOW, calendar_snapshot, reaction_candle
 
 TTL = 25
-MAX_RISK = .5
+AI_MAX_RISK = .5
+MANUAL_MAX_RISK = 1.0
+EA_POLL_MAX_AGE = 40
 
 
 def configuration():
@@ -119,6 +121,7 @@ def manual_quote(request):
         "symbol": SYMBOL, "bid": quote["bid"], "ask": quote["ask"],
         "quote_at": quote["quote_time"], "tick_size": spec["tick_size"],
         "balance": quote["balance"], "equity": quote["equity"], "currency": quote["currency"],
+        "max_risk_percent": MANUAL_MAX_RISK,
         "cost": cost, "entry_tolerance": max(spec["tick_size"], cost / 2) if cost is not None else None,
         "contract_size": spec["contract_size"], "tick_value_loss": spec["tick_value_loss"],
         "volume_min": spec["volume_min"], "volume_max": spec["volume_max"], "volume_step": spec["volume_step"],
@@ -153,21 +156,36 @@ def order_payload(setup, quote, spec, spread_cap, volume, risk, stop, target):
             "low": low, "high": high, "spread_cap": spread_cap, "risk": risk, "cost": levels["cost"]}
 
 
+def ea_readiness(conn, scope, now):
+    row = conn.execute("""
+        SELECT polled_at,manual_risk_v2 FROM manual_entry_ea_poll
+        WHERE account=%s AND server=%s AND mode=%s
+    """, scope).fetchone()
+    listening = bool(row and 0 <= now - row[0] <= EA_POLL_MAX_AGE)
+    return listening, bool(listening and row[1])
+
+
 @api_view(["GET", "POST"])
 def entry_order(request):
     scope = configuration()
     if request.method == "GET":
-        return Response({"enabled": scope is not None, "mode": scope[2] if scope else None})
+        listening = manual_risk_v2 = False
+        if scope:
+            with connection() as conn:
+                listening, manual_risk_v2 = ea_readiness(conn, scope, time.time())
+        return Response({"enabled": scope is not None, "mode": scope[2] if scope else None,
+                         "ea_listening": listening, "manual_risk_v2": manual_risk_v2})
     if not scope or not authorized(request, "AMIR_MANUAL_ENTRY_TOKEN", "X-Entry-Token"):
         return Response({"detail": "Order entry is disabled or the entry token is invalid."}, status=403)
     if not isinstance(request.data, dict):
         return Response({"detail": "Invalid order request."}, status=422)
     provider, setup_id = request.data.get("provider"), request.data.get("setup_id")
     volume, risk, stop, target = (request.data.get(key) for key in ("volume", "risk", "stop", "tp"))
+    max_risk = MANUAL_MAX_RISK if provider == "manual" else AI_MAX_RISK
     if (not isinstance(provider, str) or (provider not in PROVIDERS and provider != "manual") or type(setup_id) is not int or not 0 < setup_id < 2**63
             or type(volume) not in (int, float) or not 0 < volume <= 1e6
-            or type(risk) not in (int, float) or not 0 < risk <= MAX_RISK):
-        return Response({"detail": "Review the setup and enter a risk percentage up to 0.5%."}, status=422)
+            or type(risk) not in (int, float) or not 0 < risk <= max_risk):
+        return Response({"detail": f"Review the order and enter a risk percentage up to {max_risk:g}%."}, status=422)
     if any(type(value) not in (int, float) or not 0 < value < 1e9 for value in (stop, target)):
         return Response({"detail": "Enter positive Stop Loss and Take Profit prices."}, status=422)
     manual = provider == "manual"
@@ -191,6 +209,11 @@ def entry_order(request):
             """, (account, server, provider, setup_id)).fetchone()
             if existing:
                 return Response({"id": existing[0], "state": existing[1], "result": existing[2]})
+            listening, manual_risk_v2 = ea_readiness(conn, scope, now)
+            if not listening:
+                raise ValueError("AmirCommandEA is not polling. Check the EA and Algo Trading in MT5.")
+            if manual and risk > AI_MAX_RISK and not manual_risk_v2:
+                raise ValueError("Reload AmirCommandEA 4.21 for manual risk above 0.5%.")
             if conn.execute("""
                 SELECT 1 FROM manual_entry_command WHERE account=%s AND server=%s
                   AND (state IN ('CLAIMED','UNKNOWN') OR (state='QUEUED' AND expires_at>%s))
@@ -242,6 +265,15 @@ def claim(request):
         return Response({"detail": "Unauthorized."}, status=403)
     account, server, _ = scope
     with connection() as conn:
+        now = time.time()
+        conn.execute("""
+            INSERT INTO manual_entry_ea_poll(account,server,mode,polled_at,manual_risk_v2)
+            VALUES (%s,%s,%s,%s,%s)
+            ON CONFLICT (account,server,mode) DO UPDATE
+            SET polled_at=excluded.polled_at,manual_risk_v2=excluded.manual_risk_v2
+            WHERE manual_entry_ea_poll.manual_risk_v2 <= excluded.manual_risk_v2
+               OR manual_entry_ea_poll.polled_at < excluded.polled_at - 40
+        """, (*scope, now, request.data.get("manual_risk_v2") is True))
         pending = conn.execute("""
             SELECT provider FROM manual_entry_command WHERE account=%s AND server=%s
               AND state='QUEUED' AND expires_at>%s ORDER BY id LIMIT 1
@@ -259,6 +291,8 @@ def claim(request):
         if not row:
             return HttpResponse(status=204)
         command_id, provider, setup_id, expires, payload = row
+        if provider == "manual" and payload["risk"] > AI_MAX_RISK and request.data.get("manual_risk_v2") is not True:
+            return HttpResponse(status=204)
         try:
             if provider == "manual":
                 quote, spec = live_broker(conn, scope, now)
@@ -277,6 +311,8 @@ def claim(request):
         conn.execute("UPDATE manual_entry_command SET state='CLAIMED' WHERE id=%s", (command_id,))
     values = [command_id, int(expires), *(payload[k] for k in (
         "side", "volume", "stop", "tp", "low", "high", "spread_cap", "risk", "cost"))]
+    if provider == "manual" and payload["risk"] > AI_MAX_RISK:
+        values.append("MANUAL")
     return HttpResponse("|".join(map(str, values)), content_type="text/plain")
 
 

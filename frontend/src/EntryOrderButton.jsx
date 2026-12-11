@@ -9,18 +9,34 @@ const STATE = {
   UNKNOWN: 'Check MT5 Trade and History before attempting another entry.',
 };
 
-export function EntryOrderButton({ provider, setup, ready, orderValid, volume, stop, target, risk, quote, onNewOrder }) {
-  const [mode, setMode] = useState(null);
-  const enabled = mode !== null;
+export function EntryOrderButton({ provider, setup, ready, orderValid, volume, stop, target, risk, maxRisk = 0.5, quote, onNewOrder }) {
+  const [readiness, setReadiness] = useState(null);
+  const mode = readiness?.mode;
+  const enabled = readiness?.enabled === true;
+  const eaProblem = readiness === null ? 'Checking AmirCommandEA…'
+    : !enabled ? 'EA order entry is disabled in local configuration.'
+    : !readiness.ea_listening ? 'Waiting for AmirCommandEA. Check that it is attached with Algo Trading enabled.'
+    : provider === 'manual' && risk > 0.5 && !readiness.manual_risk_v2
+      ? 'Reload AmirCommandEA 4.21 for risk above 0.5%.'
+      : '';
   const [command, setCommand] = useState(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/manual-entry', { signal: controller.signal }).then(response => response.json())
-      .then(data => setMode(data.enabled ? data.mode : null)).catch(() => {});
-    return () => controller.abort();
+    async function refresh() {
+      try {
+        const response = await fetch('/api/manual-entry', { signal: controller.signal, cache: 'no-store' });
+        const data = response.ok ? await response.json() : null;
+        if (!controller.signal.aborted) setReadiness(data);
+      } catch {
+        if (!controller.signal.aborted) setReadiness(null);
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => { controller.abort(); clearInterval(timer); };
   }, []);
 
   const id = command?.id;
@@ -46,9 +62,9 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }, [id, waiting]);
 
   async function submit() {
-    if (!enabled || !ready || busy || command || !orderValid || risk <= 0 || risk > 0.5) return;
+    if (eaProblem || !ready || busy || command || !orderValid || risk <= 0 || risk > maxRisk) return;
     const summary = [
-      `${setup.direction} ${setup.symbol}`, `Volume ${volume} lots`, `Stop Loss ${stop}`, `Take Profit ${target}`,
+      `${setup.direction} ${setup.symbol}`, `Volume ${volume} lots`, `Stop Loss ${stop}`, `Take Profit ${target}`, `Risk budget ${risk}%`,
       ...(quote ? [`Reviewed ${setup.direction === 'BUY' ? 'Ask ' + quote.ask : 'Bid ' + quote.bid}`] : []),
     ].join('\n');
     if (!window.confirm('Send this market order to the configured ' + mode + ' MT5 account?\n\n' + summary)) return;
@@ -77,13 +93,13 @@ export function EntryOrderButton({ provider, setup, ready, orderValid, volume, s
   }
 
   return <div className="manual-buttons">
-    <button type="button" disabled={!enabled || !ready || !orderValid || risk <= 0 || risk > 0.5 || busy || !!command}
+    <button type="button" disabled={Boolean(eaProblem) || !ready || !orderValid || risk <= 0 || risk > maxRisk || busy || !!command}
       onClick={submit}>{busy ? 'Submitting…' : 'Open position via AmirCommandEA'}</button>
     {onNewOrder && ['FILLED', 'REJECTED', 'EXPIRED'].includes(command?.state) &&
       <button type="button" onClick={onNewOrder}>New manual order</button>}
     <span role="status">
-      {!enabled && 'EA order entry is disabled in local configuration.'}
-      {enabled && ready && risk > 0.5 && 'EA order entry supports risk up to 0.5%.'}
+      {eaProblem}
+      {enabled && ready && risk > maxRisk && `Risk must be at most ${maxRisk}% for this order mode.`}
       {command && STATE[command.state]}
       {command?.result?.detail && ' ' + command.result.detail}
       {command?.state === 'FILLED' && command.result && ` Deal ${command.result.deal} at ${command.result.price} · ${command.result.volume} lots.`}

@@ -9,6 +9,6 @@ The checklist button submits one market order request per provider setup. The re
 3. For a confirmed setup in the entry zone, review Symbol, Volume, Stop Loss, TP1 and Side. Click **Open position via AmirCommandEA**, and confirm the order dialog. Use a risk percentage no greater than 0.5%.
 4. Verify the deal and protective orders in MT5. A queued order expires quickly. If the page says the outcome is unknown or a claimed order needs reconciliation, inspect MT5 Trade and History before further entries. The system does not resend claimed commands.
 
-In the expandable order form, **AI setup** requires the confirmed setup. **Manual entry** uses the direction, volume, stop, target and risk you enter and checks the reviewed live quote. Both require a separate approval and enforce the account, broker and risk limits.
+In the expandable order form, **AI setup** requires the confirmed setup. **Manual entry** uses the direction, volume, stop, target and risk you enter and checks the reviewed live quote. Both require a separate approval and enforce the account, broker and risk limits. Manual entry supports up to 1.0% per order with AmirCommandEA 4.21 or later. AI setup orders remain capped at 0.5%.
 
 The server stays disabled with blank environment settings. Real-account operation requires deliberate configuration of `REAL` and the exact real account. A demo broker fill and terminal verification should precede enabling a real account.

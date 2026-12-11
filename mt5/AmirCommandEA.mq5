@@ -1,5 +1,5 @@
 #property strict
-#property version "4.20"
+#property version "4.21"
 // Telemetry, dry-run recovery and opt-in manual order commands.
 input string BaseUrl="http://127.0.0.1:8030";
 input string CollectorToken="";
@@ -205,7 +205,7 @@ string EntryIdentity(){
    return "\"account\":"+J((string)AccountInfoInteger(ACCOUNT_LOGIN))+
       ",\"server\":"+J(AccountInfoString(ACCOUNT_SERVER))+
       ",\"mode\":"+J(mode==ACCOUNT_TRADE_MODE_DEMO?"DEMO":mode==ACCOUNT_TRADE_MODE_REAL?"REAL":"CONTEST")+
-      ",\"symbol\":"+J(_Symbol);
+      ",\"symbol\":"+J(_Symbol)+",\"manual_risk_v2\":true";
 }
 
 int EntryRequest(string path,string body,string &reply){
@@ -221,7 +221,9 @@ int EntryRequest(string path,string body,string &reply){
 }
 
 string SubmitManualEntry(string &fields[],MqlTradeResult &result){
-   if(ArraySize(fields)!=11 || (fields[2]!="BUY" && fields[2]!="SELL") ||
+   int count=ArraySize(fields);
+   if((count!=11 && count!=12) || (fields[2]!="BUY" && fields[2]!="SELL") ||
+      (count==12 && fields[11]!="MANUAL") ||
       !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) ||
       !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT))
       return "REJECTED";
@@ -242,7 +244,8 @@ string SubmitManualEntry(string &fields[],MqlTradeResult &result){
    double worst=buy?high:low;
    ENUM_ORDER_TYPE side=buy?ORDER_TYPE_BUY:ORDER_TYPE_SELL;
    double loss=0;
-   if(volume<=0 || risk<=0 || risk>0.5 || cost<0 || price<low || price>high || tick.ask-tick.bid>spread ||
+   double max_risk=count==12 ? 1.0 : 0.5;
+   if(volume<=0 || risk<=0 || risk>max_risk || cost<0 || price<low || price>high || tick.ask-tick.bid>spread ||
       (buy && (sl>=tick.bid || tp<=tick.ask)) || (!buy && (sl<=tick.ask || tp>=tick.bid)) ||
       !OrderCalcProfit(side,_Symbol,volume,worst,buy?sl-cost:sl+cost,loss) || loss>=0 ||
       -loss>MathMin(AccountInfoDouble(ACCOUNT_BALANCE),AccountInfoDouble(ACCOUNT_EQUITY))*risk/100)
@@ -282,7 +285,8 @@ void PollManualEntry(){
       !MQLInfoInteger(MQL_TRADE_ALLOWED))return;
    if(EntryRequest("/ea/manual-entry/claim","{"+EntryIdentity()+"}",reply)!=200)return;
    string fields[];
-   if(StringSplit(reply,'|',fields)!=11 || StringToInteger(fields[0])<=0)return;
+   int count=StringSplit(reply,'|',fields);
+   if((count!=11 && count!=12) || StringToInteger(fields[0])<=0)return;
    MqlTradeResult result={};
    string outcome=SubmitManualEntry(fields,result);
    pending_entry_receipt="{"+EntryIdentity()+",\"id\":"+fields[0]+",\"state\":"+J(outcome)+

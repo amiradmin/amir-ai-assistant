@@ -105,6 +105,7 @@ function ManualOrderFields({ quote, issue }) {
   const [stop, setStop] = useState('');
   const [targetOverride, setTargetOverride] = useState(null);
   const [risk, setRisk] = useState('');
+  const maxRisk = quote?.max_risk_percent ?? 0.5;
   const sell = direction === 'SELL';
   const exitQuote = sell ? quote?.ask : quote?.bid;
   const hasDirection = Boolean(direction && Number.isFinite(exitQuote));
@@ -119,7 +120,7 @@ function ManualOrderFields({ quote, issue }) {
     if (ticks > 0) autoTarget = fieldNumber(ticks * quote.tick_size);
   }
   const target = targetOverride ?? autoTarget;
-  const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= 0.5
+  const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= maxRisk
     && Number.isFinite(quote.entry_tolerance) && Number.isFinite(entry);
   const suggestedVolume = sizingReady ? positionSize({
     balance: Math.min(quote.balance, quote.equity), risk: +risk, currency: quote.currency, spec: quote,
@@ -148,9 +149,10 @@ function ManualOrderFields({ quote, issue }) {
       <label>Take Profit <input type="number" min="0" step={quote?.tick_size ?? 'any'} value={target}
         aria-invalid={Boolean(targetIssue)} aria-describedby={targetIssue ? 'manual-target-issue' : undefined}
         onChange={event => setTargetOverride(event.target.value)}/></label>
-      <label>Risk % <input type="number" min="0" max="0.5" step="any" value={risk}
+      <label>Risk % <input type="number" min="0" max={maxRisk} step="any" value={risk}
         onChange={event => setRisk(event.target.value)}/></label>
     </div>
+    <small>Manual risk limit per order {maxRisk}%. Risk above 0.5% requires AmirCommandEA 4.21.</small>
     {suggestedVolume !== null && <p>{volumeOverride === null
       ? 'Suggested volume uses your risk budget and rounds down to a broker lot size.'
       : <button type="button" onClick={() => setVolumeOverride(null)}>Use suggested volume</button>}</p>}
@@ -162,7 +164,7 @@ function ManualOrderFields({ quote, issue }) {
     {targetIssue && <p id="manual-target-issue" className="red">{targetIssue}</p>}
     <EntryOrderButton key={id} provider="manual" setup={{ id, symbol: 'XAUUSD_l', direction }}
       ready={Boolean(quote && direction)} orderValid={valid} volume={+volume} stop={+stop}
-      target={+target} risk={+risk} quote={quote} onNewOrder={() => {
+      target={+target} risk={+risk} maxRisk={maxRisk} quote={quote} onNewOrder={() => {
         setId(manualRequestId()); setDirection(''); setVolumeOverride(null); setStop(''); setTargetOverride(null);
       }}/>
   </>;
