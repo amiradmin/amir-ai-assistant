@@ -98,13 +98,15 @@ function manualRequestId() {
   return (high & 0xfffff) * 0x100000000 + low + 1;
 }
 
-function ManualOrderFields({ quote, issue }) {
+function ManualOrderFields({ quote, issue, quick }) {
   const [id, setId] = useState(manualRequestId);
   const [direction, setDirection] = useState('');
   const [volumeOverride, setVolumeOverride] = useState(null);
   const [stop, setStop] = useState('');
   const [targetOverride, setTargetOverride] = useState(null);
-  const [risk, setRisk] = useState('');
+  const [risk, setRisk] = useState('0.5');
+  const [rr, setRr] = useState('1.5');
+  const [frozen, setFrozen] = useState(null);
   const maxRisk = quote?.max_risk_percent ?? 0.5;
   const sell = direction === 'SELL';
   const exitQuote = sell ? quote?.ask : quote?.bid;
@@ -115,29 +117,61 @@ function ManualOrderFields({ quote, issue }) {
   let autoTarget = '';
   if (hasDirection && !stopIssue && +stop > 0 && Number.isFinite(entry) && quote.tick_size > 0) {
     const distance = Math.abs(entry - Number(stop));
-    const raw = entry + (sell ? -1 : 1) * 1.5 * distance;
+    const raw = entry + (sell ? -1 : 1) * (quick ? Number(rr) : 1.5) * distance;
     const ticks = sell ? Math.floor(raw / quote.tick_size) : Math.ceil(raw / quote.tick_size);
     if (ticks > 0) autoTarget = fieldNumber(ticks * quote.tick_size);
   }
-  const target = targetOverride ?? autoTarget;
+  const target = frozen?.target ?? (quick ? autoTarget : targetOverride ?? autoTarget);
   const sizingReady = hasDirection && !stopIssue && +stop > 0 && +risk > 0 && +risk <= maxRisk
     && Boolean(manualEntryZone(quote, direction)) && Number.isFinite(entry);
   const suggestedVolume = sizingReady ? positionSize({
     balance: Math.min(quote.balance, quote.equity), risk: +risk, currency: quote.currency, spec: quote,
     levels: { zone: manualEntryZone(quote, direction), stop: +stop, cost: quote.cost },
   }) : null;
-  const volume = volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume));
+  const volume = frozen?.volume ?? (quick ? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume)) : volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume)));
   const targetIssue = hasDirection && +target > 0 && (sell ? +target >= exitQuote : +target <= exitQuote)
     ? `Take Profit must be ${sell ? 'below the Ask' : 'above the Bid'} for a ${sell ? 'sell' : 'buy'}.` : '';
   const metrics = manualRiskMetrics({ quote, direction, volume: +volume, stop: +stop, target: +target, risk: +risk });
   const valid = !stopIssue && !targetIssue && Boolean(metrics && !metrics.issue);
   const money = value => Number.isFinite(value) ? value.toFixed(2) + ' ' + (quote?.currency ?? '') : '—';
+  function change(fn, value) { setFrozen(null); fn(value); }
   return <>
-    <p>Choose Buy or Sell and enter your own order values. Manual entry is independent of the AI setup.</p>
+    <p>{quick ? 'Choose direction, risk and a structural stop. Volume and target are calculated for you.' : 'Choose Buy or Sell and enter your own order values.'} Manual entry is independent of the AI setup.</p>
     <p role="status">{issue || (quote
       ? `XAUUSD · Bid ${fieldNumber(quote.bid)} · Ask ${fieldNumber(quote.ask)}`
       : 'Checking the live MT5 quote…')}</p>
-    <div className="manual-inputs mt5-order-values">
+    {quick ? <div className="quick-trade">
+      <div className="entry-alignment"><dl>
+        <div><dt>Account balance</dt><dd>{money(quote?.balance)}</dd></div>
+        <div><dt>Market entry</dt><dd>{hasDirection ? fieldNumber(entry) : 'Choose direction'}</dd></div>
+      </dl></div>
+      <h4>1. Direction</h4>
+      <div className="manual-buttons" role="group" aria-label="Trade direction">
+        {['BUY','SELL'].map(side => <button type="button" key={side} aria-pressed={direction === side}
+          className={side === 'BUY' ? 'green' : 'red'} onClick={() => change(setDirection, side)}>{side === 'BUY' ? '↑ BUY' : '↓ SELL'}</button>)}
+      </div>
+      <h4>2. Maximum risk</h4>
+      <div className="manual-buttons" role="group" aria-label="Risk budget">
+        {[0.25, 0.5, 0.75, 1].filter(value => value <= maxRisk).map(value =>
+          <button type="button" key={value} aria-pressed={+risk === value} onClick={() => change(setRisk, String(value))}>
+            {value}% · {money(Math.min(quote?.balance ?? NaN, quote?.equity ?? NaN) * value / 100)}
+          </button>)}
+      </div>
+      <div className="manual-inputs mt5-order-values">
+        <label>3. Stop Loss <input type="number" min="0" step={quote?.tick_size ?? 'any'} value={stop}
+          placeholder="Enter structural stop price" onChange={event => change(setStop, event.target.value)}/></label>
+        <label>4. Target reward/risk (before costs) <select value={rr} onChange={event => change(setRr, event.target.value)}>
+          {['1','1.5','2','3'].map(value => <option key={value} value={value}>1:{value}</option>)}
+        </select></label>
+      </div>
+      <div className="entry-alignment"><h4>Calculated order</h4><dl>
+        <div><dt>Volume (lots)</dt><dd>{volume || '—'}</dd></div>
+        <div><dt>Take Profit</dt><dd>{target || '—'}</dd></div>
+        <div><dt>Estimated maximum loss</dt><dd>{money(metrics?.loss)}</dd></div>
+        <div><dt>Estimated net profit</dt><dd>{money(metrics?.profit)}</dd></div>
+      </dl></div>
+      {frozen && <p>Order values fixed for review. <button type="button" onClick={() => setFrozen(null)}>Recalculate from live price</button></p>}
+    </div> : <div className="manual-inputs mt5-order-values">
       <label>MT5 account balance {quote?.currency && `(${quote.currency})`} <input type="number"
         value={quote?.balance ?? ''} placeholder="Waiting for MT5" readOnly/></label>
       <label>Direction <select value={direction} onChange={event => setDirection(event.target.value)}>
@@ -153,7 +187,8 @@ function ManualOrderFields({ quote, issue }) {
         onChange={event => setTargetOverride(event.target.value)}/></label>
       <label>Risk % <input type="number" min="0" max={maxRisk} step="any" value={risk}
         onChange={event => setRisk(event.target.value)}/></label>
-    </div>
+    </div>}
+    <details open={!quick}><summary>Detailed risk calculations</summary>
     <div className="entry-alignment" aria-label="Live manual order risk">
       <h4>Live position risk</h4>
       <dl>
@@ -167,20 +202,23 @@ function ManualOrderFields({ quote, issue }) {
       <p role="status" className={metrics?.issue ? 'red' : undefined}>{metrics ? (metrics.issue || 'Selected volume is within the estimated risk budget; backend checks still apply.') : 'Enter complete order values and wait for valid broker data.'}</p>
       <small>Estimates use the smaller of balance and equity, broker loss tick value, configured costs and entry tolerance. Profit uses the loss tick value as an approximation; actual fills and losses can differ.</small>
     </div>
+    </details>
+    <p role="status" className={metrics?.issue ? "red" : undefined}>{metrics?.issue || (valid ? "Order fits the estimated risk budget." : "Choose direction, risk and stop to calculate an order.")}</p>
     <small>Manual risk limit per order {maxRisk}%. Risk above 0.5% requires AmirCommandEA 4.21.</small>
-    {suggestedVolume !== null && <p>{volumeOverride === null
+    {!quick && suggestedVolume !== null && <p>{volumeOverride === null
       ? 'Suggested volume uses your risk budget and rounds down to a broker lot size.'
       : <button type="button" onClick={() => setVolumeOverride(null)}>Use suggested volume</button>}</p>}
     {sizingReady && suggestedVolume === null && <p>No broker lot size fits the entered risk budget.</p>}
-    {autoTarget && <p>{targetOverride === null
+    {!quick && autoTarget && <p>{targetOverride === null
       ? 'Suggested Take Profit uses 1.5 × the entry-to-stop distance before costs.'
       : <button type="button" onClick={() => setTargetOverride(null)}>Use suggested Take Profit</button>}</p>}
     {stopIssue && <p id="manual-stop-issue" className="red">{stopIssue}</p>}
     {targetIssue && <p id="manual-target-issue" className="red">{targetIssue}</p>}
+    {quick && !frozen && <button type="button" disabled={!valid} onClick={() => setFrozen({ volume, target })}>Prepare calculated order</button>}
     <EntryOrderButton key={id} provider="manual" setup={{ id, symbol: 'XAUUSD_l', direction }}
-      ready={Boolean(quote && direction)} orderValid={valid} volume={+volume} stop={+stop}
+      ready={Boolean(quote && direction)} orderValid={valid && (!quick || Boolean(frozen))} volume={+volume} stop={+stop}
       target={+target} risk={+risk} maxRisk={maxRisk} quote={quote} onNewOrder={(retry) => {
-        setId(manualRequestId());
+        setId(manualRequestId()); setFrozen(retry && quick ? { volume: String(retry.volume), target: String(retry.target) } : null);
         if (retry) {
           setDirection(retry.direction); setVolumeOverride(String(retry.volume)); setStop(String(retry.stop));
           setTargetOverride(String(retry.target)); setRisk(String(retry.risk));
@@ -190,7 +228,7 @@ function ManualOrderFields({ quote, issue }) {
 }
 
 function Mt5Order({ provider, data, newsBlock }) {
-  const [manual, setManual] = useState(false);
+  const [mode, setMode] = useState('quick');
   const [open, setOpen] = useState(false);
   const [quote, setQuote] = useState(null);
   const [issue, setIssue] = useState('');
@@ -220,11 +258,12 @@ function Mt5Order({ provider, data, newsBlock }) {
   return <details className="entry-order mt5-entry" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Open position in MT5</strong></summary>
     <div className="manual-buttons mt5-order-values" role="group" aria-label="Entry mode">
-      <button type="button" aria-pressed={!manual} onClick={() => setManual(false)}>AI setup</button>
-      <button type="button" aria-pressed={manual} onClick={() => setManual(true)}>Manual entry</button>
+      <button type="button" aria-pressed={mode === 'quick'} onClick={() => setMode('quick')}>Quick Trade</button>
+      <button type="button" aria-pressed={mode === 'advanced'} onClick={() => setMode('advanced')}>Advanced manual entry</button>
+      <button type="button" aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>AI setup</button>
     </div>
-    <div hidden={manual}><OrderFields key={provider} provider={provider} data={data} newsBlock={newsBlock} quote={quote}/></div>
-    <div hidden={!manual}><ManualOrderFields quote={quote} issue={issue}/></div>
+    <div hidden={mode !== 'ai'}><OrderFields key={provider} provider={provider} data={data} newsBlock={newsBlock} quote={quote}/></div>
+    <div hidden={mode === 'ai'}><ManualOrderFields quote={quote} issue={issue} quick={mode === 'quick'}/></div>
   </details>;
 }
 
