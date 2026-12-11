@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LABELS, PROVIDERS } from './consensus.js';
-import { STATUS_LABEL, positionSize } from './manualSetup.js';
+import { STATUS_LABEL, positionSize, manualRiskMetrics } from './manualSetup.js';
 import { EntryOrderButton } from './EntryOrderButton';
 
 const TIMEFRAMES = ['M15', 'H1'];
@@ -129,7 +129,9 @@ function ManualOrderFields({ quote, issue }) {
   const volume = volumeOverride ?? (suggestedVolume === null ? '' : fieldNumber(suggestedVolume));
   const targetIssue = hasDirection && +target > 0 && (sell ? +target >= exitQuote : +target <= exitQuote)
     ? `Take Profit must be ${sell ? 'below the Ask' : 'above the Bid'} for a ${sell ? 'sell' : 'buy'}.` : '';
-  const valid = !stopIssue && !targetIssue && [volume, stop, target].every(value => Number.isFinite(+value) && +value > 0);
+  const metrics = manualRiskMetrics({ quote, direction, volume: +volume, stop: +stop, target: +target, risk: +risk });
+  const valid = !stopIssue && !targetIssue && Boolean(metrics && !metrics.issue);
+  const money = value => Number.isFinite(value) ? value.toFixed(2) + ' ' + (quote?.currency ?? '') : '—';
   return <>
     <p>Choose Buy or Sell and enter your own order values. Manual entry is independent of the AI setup.</p>
     <p role="status">{issue || (quote
@@ -151,6 +153,19 @@ function ManualOrderFields({ quote, issue }) {
         onChange={event => setTargetOverride(event.target.value)}/></label>
       <label>Risk % <input type="number" min="0" max={maxRisk} step="any" value={risk}
         onChange={event => setRisk(event.target.value)}/></label>
+    </div>
+    <div className="entry-alignment" aria-label="Live manual order risk">
+      <h4>Live position risk</h4>
+      <dl>
+        <div><dt>Estimated maximum loss (including costs and tolerance)</dt><dd className={metrics && metrics.loss > metrics.budget ? 'red' : undefined}>{money(metrics?.loss)}</dd></div>
+        <div><dt>Estimated profit at current entry (net of costs)</dt><dd>{money(metrics?.profit)}</dd></div>
+        <div><dt>Actual risk (worst-case estimate)</dt><dd>{metrics ? metrics.actualRisk.toFixed(2) + '%' : '—'}</dd></div>
+        <div><dt>Maximum permitted loss</dt><dd>{money(metrics?.budget)}</dd></div>
+        <div><dt>Maximum affordable stop distance (price units)</dt><dd>{metrics ? fieldNumber(metrics.maxStopDistance) : '—'}</dd></div>
+        <div><dt>Current spread (price units)</dt><dd>{quote ? fieldNumber(quote.ask - quote.bid) : '—'}</dd></div>
+      </dl>
+      <p role="status" className={metrics?.issue ? 'red' : undefined}>{metrics ? (metrics.issue || 'Selected volume is within the estimated risk budget; backend checks still apply.') : 'Enter complete order values and wait for valid broker data.'}</p>
+      <small>Estimates use the smaller of balance and equity, broker loss tick value, configured costs and entry tolerance. Profit uses the loss tick value as an approximation; actual fills and losses can differ.</small>
     </div>
     <small>Manual risk limit per order {maxRisk}%. Risk above 0.5% requires AmirCommandEA 4.21.</small>
     {suggestedVolume !== null && <p>{volumeOverride === null
