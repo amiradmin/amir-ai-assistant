@@ -14,17 +14,38 @@ import { FedRelease, useFedAlert, useMarketCalendar } from './FedRelease';
 import { chartLevels, EVENT_LABEL } from './manualSetup.js';
 const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
 function Chart({bars, setupData, timeframe}) {
+ const [showKalman,setShowKalman]=useState(()=>{try{return localStorage.getItem('amir-kalman-overlay')!=='0'}catch{return true}});
+ const toggleKalman=()=>{setShowKalman(v=>{try{localStorage.setItem('amir-kalman-overlay',v?'0':'1')}catch{}return !v})};
  if (!bars.length) return <div className="empty">Waiting for MT5 closed candles</div>;
  const levels = chartLevels(setupData);
  const range = levels.map(([, price]) => price);
+ if(showKalman) range.push(...bars.filter(b=>b.kalman?.ready && Number.isFinite(b.kalman.filtered_price)).map(b=>b.kalman.filtered_price));
  const lo = Math.min(...bars.map(bar => bar.low), ...range);
  const hi = Math.max(...bars.map(bar => bar.high), ...range);
  const y = value => 18 + (hi - value) / (hi - lo || 1) * 274;
  const dx = 820 / bars.length;
+ const segments = [];
+ if(showKalman) bars.forEach((bar,i)=>{
+  const k=bar.kalman;
+  if(!k?.ready || !Number.isFinite(k.filtered_price)) return;
+  const point=[(i+.5)*dx,y(k.filtered_price)];
+  if(i===0 || !bars[i-1].kalman?.ready || k.bars_since_reset!==bars[i-1].kalman.bars_since_reset+1) segments.push([point]);
+  else if(segments.length) segments.at(-1).push(point);
+ });
+ const latest=bars.at(-1), k=latest.kalman;
+ const interval={M1:60,M5:300,M15:900,H1:3600,H4:14400}[timeframe];
+ const stale=Date.now()/1000 > latest.time+3*interval;
+ const research=latest.source!=='ea_utc';
  const markers = new Map(timeframe === 'M15' ? (setupData?.setup?.events ?? [])
   .filter(event => event.candle && ['WAIT_FOR_RETEST', 'WAIT_FOR_CONFIRMATION', 'ENTRY_CONFIRMED'].includes(event.status))
   .map(event => [event.candle, EVENT_LABEL[event.status]]) : []);
  return <>
+  <details open={showKalman} onToggle={e=>{if(e.currentTarget.open!==showKalman)toggleKalman()}}>
+   <summary>Kalman Filter · trend intelligence</summary>
+   <p>{!k?'Unavailable · unverified or unclosed data':!k.ready?'Warming up · '+k.bars_since_reset+'/20 candles':(research||stale?'Research only · ':'')+k.trend+' · slope '+fmt(k.slope_bps_per_bar)+' bps/bar · trend score '+fmt(k.trend_score)}</p>
+   {k?.ready && <p>Filtered price {fmt(k.filtered_price)} · slope uncertainty {fmt(k.slope_std_bps)} bps/bar</p>}
+   <small>{research?'Historical or unverified source. ':''}{stale?'Stored data is not recent (including market closures). ':''}Experimental estimate, not a trade signal. Cyan line = filtered price.</small>
+  </details>
   <svg viewBox="0 0 900 330" width="100%" role="img" aria-label="Closed candles and manual setup levels">
    {Array.from({length:6}, (_, i) => {
     const value = lo + (hi - lo) * i / 5;
@@ -45,6 +66,7 @@ function Chart({bars, setupData, timeframe}) {
       <text x={x} y={y(bar.high)-5} fontSize="7" textAnchor="middle" fill="#171124">{marker[0]}</text></g>}
     </g>;
    })}
+   {segments.map((points,i)=> <polyline key={i} points={points.map(p=>p.join(',')).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="2.4" strokeLinejoin="round"/>)}
    <text x="8" y="320" fill="#8996a9" fontSize="11">{new Date(bars[0].time*1000).toISOString().slice(0,16)} UTC</text>
   </svg>
   <div className="manual-chart-key">{levels.map(([label, price, color]) =>
@@ -84,8 +106,8 @@ function App(){
  const [chartProvider, setChartProvider] = useState('gemini');
  const [page,setPage]=usePageRoute(),[tf,setTf]=useState('M15'),[bars,setBars]=useState([]),[status,setStatus]=useState('Connecting'),[search,setSearch]=useState(''),[side,setSide]=useState('BUY'),[entry,setEntry]=useState(''),[stop,setStop]=useState(''),[target,setTarget]=useState('');
  const calendar = useMarketCalendar(page === 'AI Signals');
- async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
- useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
+ async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
+ useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
  const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
  const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><label>Chart setup <select value={chartProvider} onChange={event => setChartProvider(event.target.value)}>
