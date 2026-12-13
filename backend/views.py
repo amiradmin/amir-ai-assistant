@@ -46,6 +46,9 @@ def market(request):
         return Response({"detail":str(exc)},status=422)
     with store.connection() as conn:
         bars=store.fetch_bars(conn,symbol,timeframe,limit)
+    if request.query_params.get("kalman") == "1":
+        from .kalman_analysis import annotate_bars
+        bars = annotate_bars(bars, timeframe)
     return Response({"symbol":symbol,"timeframe":timeframe,"source":"STORED_CLOSED_BARS","bars":bars})
 
 @api_view(["GET"])
