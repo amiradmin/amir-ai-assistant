@@ -49,6 +49,7 @@ def estimate_trend(bars, interval_seconds, *, process_variance=1e-8,
             "time": t, "close": close, "filtered_price": exp(level),
             "slope_bps_per_bar": slope * 10000,
             "slope_std_bps": slope_std * 10000,
+            "level_variance": a, "level_slope_covariance": b, "slope_variance": d,
             "trend_score": score, "innovation_bps": innovation * 10000,
             "bars_since_reset": count, "ready": ready,
             "trend": ("UP" if score > 1 else "DOWN" if score < -1 else "FLAT")
