@@ -128,9 +128,15 @@ function App(){
  <nav className="signals-jump" aria-label="On this page">
   <a href="#signals-entry-checklist">Entry checklist</a>
   <a href="#signals-consensus">AI consensus</a>
+  <a href="#signals-kalman">Kalman Filter</a>
   {PROVIDERS.map(provider=><a key={provider} href={'#signals-'+provider}>{LABELS[provider]}</a>)}
  </nav>
  <EntryChecklist monitors={monitors} release={calendar?.release}/>
+ <section className="panel" id="signals-kalman" style={{scrollMarginTop: "100px"}}>
+  <div className="heading"><div><h2>Kalman Filter · XAUUSD</h2><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
+  <Chart bars={bars} setupData={null} timeframe={tf}/>
+  <small>{status} · {last?new Date(last.time*1000).toISOString():'No market data'} · UTC</small>
+ </section>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;
