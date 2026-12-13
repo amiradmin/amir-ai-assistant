@@ -70,6 +70,28 @@ def cycle(conn, now):
         insert(conn,"ensemble",frame,origin,target,reference,blend,"adaptive-ai-v1",
                {"weights":weights,"shared_samples":len(errors),"method":"equal" if len(errors)<30 else "shrunk_inverse_mae"})
     conn.commit()
+    # Kalman consumes frozen snapshot candles, not subsequently revised history.
+    from assistant.kalman_forecast import forecast_kalman
+    try:
+        forecasts = forecast_kalman(evidence["forecast_context"], cutoff)
+        for frame, horizon in HORIZONS.items():
+            target = origin + timedelta(seconds=horizon)
+            if ("kalman", frame) in existing or datetime.now(timezone.utc) >= target:
+                continue
+            forecast = forecasts.get(frame)
+            if forecast:
+                insert(conn, "kalman", frame, origin, target, reference, forecast,
+                       "kalman-local-linear-v1",
+                       {k:v for k,v in forecast.items() if k not in ("low","high","predicted_close")})
+            conn.execute("""INSERT INTO ai_model_training_status(model,frame,updated_at,payload)
+                VALUES('kalman',%s,clock_timestamp(),%s) ON CONFLICT(model,frame)
+                DO UPDATE SET updated_at=EXCLUDED.updated_at,payload=EXCLUDED.payload""",
+                (frame, Jsonb({"state":"READY" if forecast else "INSUFFICIENT_DATA",
+                               "device":"CPU","samples":forecast.get("filter_samples",0) if forecast else 0})))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        LOG.exception("Kalman forecast failed")
     # ARIMA fits once per eligible origin, before heavier neural training.
     missing=[frame for frame,horizon in HORIZONS.items()
              if ("arima",frame) not in existing and datetime.now(timezone.utc)<origin+timedelta(seconds=horizon)]
