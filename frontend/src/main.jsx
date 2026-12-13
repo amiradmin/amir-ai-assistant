@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity,LayoutDashboard,ChartCandlestick,BrainCircuit,Globe,RefreshCw,ShieldCheck,Database} from 'lucide-react';
 import './style.css';
 import Sentiment from './Sentiment';
+import SignalDisclosure from './SignalDisclosure.jsx';
 import { EntryChecklist } from './EntryChecklist';
 import Intelligence from './Intelligence';
 import Decision from './Decision';
@@ -133,9 +134,11 @@ function App(){
  </nav>
  <EntryChecklist monitors={monitors} release={calendar?.release}/>
  <section className="panel" id="signals-kalman" style={{scrollMarginTop: "100px"}}>
-  <div className="heading"><div><h2>Kalman Filter · XAUUSD</h2><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
+  <SignalDisclosure title="Kalman Filter · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-section" anchor="signals-kalman" defaultOpen={true}>
+  <div className="heading"><div><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
   <Chart bars={bars} setupData={null} timeframe={tf}/>
   <small>{status} · {last?new Date(last.time*1000).toISOString():'No market data'} · UTC</small>
+  </SignalDisclosure>
  </section>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
