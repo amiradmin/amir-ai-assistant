@@ -280,6 +280,23 @@ function KalmanForecastReview({timeframe,mode}){
  </section>;
 }
 
+function KalmanLiveLearningMonitor({timeframe,result}){
+ const m=result?.learning_monitor,model=result?.model;
+ const number=v=>Number.isFinite(v)?v.toLocaleString():'—';
+ const date=v=>v?new Date(v).toLocaleString():'—';
+ const stale=m&&Date.now()-Date.parse(m.checked_at)>15*60*1000;
+ return <details style={{marginTop:14}}><summary>Live learning monitor · {timeframe} · {m?(stale?'Last check stale':m.status.replaceAll('_',' ')):'Awaiting worker'}</summary>
+  {!m?<p>Waiting for the learning worker to publish its first snapshot.</p>:<>
+   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:12,margin:'12px 0'}}>
+    {[['Closed candles in training window',number(m.closed_candles)],['Live-source closed candles',number(m.live_closed_candles)],['Eligible training windows',number(m.eligible)],['Live-source eligible windows',number(m.live_eligible)],['New eligible since model cutoff',number(m.new_eligible)],['Saved model training origins',number(model?.samples)]].map(([label,value])=><div className="metric" key={label}><small>{label}</small><strong>{value}</strong></div>)}
+   </div>
+   {Number.isFinite(m.new_eligible)&&<><small>Early retraining threshold · {m.new_eligible}/{m.minimum_new} new eligible windows</small><progress aria-label="New training examples" style={{display:'block',width:'100%',height:8,margin:'6px 0'}} max={m.minimum_new} value={Math.min(m.new_eligible,m.minimum_new)}/></>}
+   <p>Last training: {date(model?.created_at)} · Last eligibility check: {date(m.checked_at)}{stale?' (stale snapshot)':''}</p>
+   <small>Checks every 5 minutes. Early retraining after at least 30 new eligible windows and a 30-minute cooldown; otherwise after six hours if new eligible data exists. Counts are bounded to the latest 20,000 closed candles and exclude repeated writes. Eligible windows are continuity-qualified candidates; the saved sample count reflects actual model fitting. No automatic live promotion.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -345,6 +362,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {mode!=='optimized'&&!usable&&<p>Original forecast unavailable · {frame.status}</p>}
   {mode!=='original'&&!ridgeReady&&<p>Optimized forecast unavailable · {ridgeStatus}</p>}
   <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
+  <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
