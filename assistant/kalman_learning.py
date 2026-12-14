@@ -30,7 +30,7 @@ def extract_features(history,step,scheduled_gap=None,adaptive=False,short_m15=Fa
         x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
     return np.array(x)
 
-def examples(bars, step, scheduled_gap=None, adaptive=False, short_m15=False):
+def eligible_windows(bars, step, scheduled_gap=None, adaptive=False, short_m15=False):
     from assistant.kalman_sessions import adjacent
     minimum=feature_profile(step,short_m15)[0] if adaptive else 40
     segment=[]
@@ -47,11 +47,15 @@ def examples(bars, step, scheduled_gap=None, adaptive=False, short_m15=False):
         if any(segment[i+h]["time"]!=segment[i]["time"]+h*step for h in range(1,6)):
             continue
         history=segment[max(0,i-179):i+1]
+        yield history,segment[i+1:i+6]
+
+def examples(bars, step, scheduled_gap=None, adaptive=False, short_m15=False):
+    for history,future in eligible_windows(bars,step,scheduled_gap,adaptive,short_m15):
         x=extract_features(history,step,scheduled_gap,adaptive,short_m15)
         if x is None:
             continue
-        actual=np.array([v["close"] for v in segment[i+1:i+6]])
-        yield history[-1]["time"]+step,segment[-1]["time"]+step,x,history[-1]["close"],actual
+        actual=np.array([v["close"] for v in future])
+        yield history[-1]["time"]+step,future[-1]["time"]+step,x,history[-1]["close"],actual
 
 def evaluate(bars,step):
     data=list(examples(bars,step))
