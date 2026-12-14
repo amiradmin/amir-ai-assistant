@@ -768,6 +768,36 @@ function KalmanBanditResearch(){
  </details>;
 }
 
+function KalmanQLearningResearch(){
+ const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ async function run(){
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setData(null);
+  try{
+   const response=await fetch('/api/kalman-qlearning?timeframe=M15',{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Kalman Q-learning API returned '+response.status);
+   const value=await response.json();if(!c.signal.aborted)setData(value);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(4):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Reinforcement Learning Kalman V2 · sequential Q-learning</summary>
+  <p>Preserve filter state, learn delayed rewards and penalize parameter switching. Five purged folds, frozen test policies, static fallback.</p>
+  <button type="button" disabled={busy} onClick={run}>{busy?'Evaluating…':'Run sequential Q-learning research'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {data&&<><p>{data.status.replaceAll('_',' ')} · {data.samples} eligible origins</p>
+   {data.summary&&<><label>Horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Test origins','Mean MAE (bps)','Horizon MAE (USD)','Horizon MAE (bps)','Direction accuracy','Bandit minus comparator (bps)','5-day paired interval'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries(data.summary).map(([k,v])=>{const h=v.horizons.find(x=>x.horizon===horizon),p=data.comparisons?.[k];return <tr key={k}><td>{k}</td><td>{v.n}</td><td>{num(v.mae_bps)}</td><td>{num(h?.mae)}</td><td>{num(h?.mae_bps)}</td><td>{pct(h?.direction_accuracy)}</td><td>{num(p?.mean_loss_difference_bps)}</td><td>{p?.interval?.['5']?.interval?.map(num).join(' to ')??'—'}</td></tr>})}</tbody></table></div>
+    <details><summary>Q actions and fold selection</summary><p>{data.actions.map(a=>'#'+a.id+': Q='+a.q.toExponential(0)+' / R='+a.r.toExponential(0)).join(' · ')}</p><table><thead><tr>{['Fold','Test origins','Learned policy','Static action','Validation learned loss','Validation static loss','Test action counts','States','TD updates','Switches'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{data.folds.map(f=><tr key={f.fold}><td>{f.fold}</td><td>{f.test_n}</td><td>{f.status==='RESEARCH_ONLY'?(f.learned_policy_enabled?'Enabled':'Fallback'):f.status}</td><td>{f.static_action??'—'}</td><td>{num(f.validation_q_loss_bps)}</td><td>{num(f.validation_static_loss_bps)}</td><td>{f.action_counts?.join(' / ')??'—'}</td><td>{f.states??'—'}</td><td>{f.td_updates??'—'}</td><td>{f.switches??'—'}</td></tr>)}</tbody></table></details>
+    <small>{data.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -861,6 +891,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanFeatureSelection/>}
   {timeframe==="M15"&&<DirectionalShadowMonitor/>}
   {timeframe==="M15"&&<KalmanBanditResearch/>}
+  {timeframe==="M15"&&<KalmanQLearningResearch/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
