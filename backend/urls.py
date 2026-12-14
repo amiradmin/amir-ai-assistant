@@ -71,3 +71,6 @@ urlpatterns += [
 
 from .direct_forecasts import performance as direct_forecast_performance
 urlpatterns += [path("direct-forecasts", direct_forecast_performance)]
+
+from .kalman_outlook import performance as kalman_outlook_performance
+urlpatterns += [path("kalman-outlook", kalman_outlook_performance)]
