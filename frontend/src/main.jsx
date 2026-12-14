@@ -205,6 +205,32 @@ function KalmanHistoricalLearning({timeframe}){
  </details>;
 }
 
+function KalmanShadowPerformance({timeframe}){
+ const [result,setResult]=useState(null),[error,setError]=useState('');
+ useEffect(()=>{
+  let active=true,busy=false;const controller=new AbortController();
+  async function poll(){
+   if(busy)return;busy=true;
+   try{const response=await fetch('/api/kalman-shadow?timeframe='+timeframe,{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('Shadow API unavailable');const data=await response.json();
+    if(active&&data.timeframe===timeframe){setResult(data);setError('')}
+   }catch(e){if(active){setResult(null);setError(e.message)}}finally{busy=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{active=false;controller.abort();clearInterval(timer)};
+ },[timeframe]);
+ const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Live optimized model · shadow comparison · {timeframe}</summary>
+  <p>Original chart remains active. Ridge is a research challenger only; no automatic promotion.</p>
+  {error&&<p role="alert">{error}</p>}
+  {result&&!result.model&&<p>Awaiting saved model or sufficient training history.</p>}
+  {result?.model&&<><p>{result.model.version} · {result.model.samples} training origins · saved {result.model.created_at}</p>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Paired samples','Ridge MAE','Original MAE','Baseline MAE','Ridge accuracy','Original accuracy'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.stats.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{v.n}</td><td>{fmt(v.ridge_mae)}</td><td>{fmt(v.original_mae)}</td><td>{fmt(v.baseline_mae)}</td><td>{pct(v.ridge_accuracy)}</td><td>{pct(v.original_accuracy)}</td></tr>)}</tbody></table></div>
+   {result.latest?.length>0&&<><p>Latest recorded challenger forecast · origin {result.latest[0].origin} · may be historical</p><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{result.latest.map(v=><div key={v.horizon}><small>+{v.horizon}</small><div>{fmt(v.predicted)}</div></div>)}</div></>}
+   <small>Paired forecasts share the same origin and actual outcome. Accuracy is directional; MAE is absolute price error. No validated trading edge or probability promotion.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const server=useKalmanServerStats(timeframe);
@@ -253,6 +279,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
   <KalmanOptimizer key={"optimizer-"+timeframe} timeframe={timeframe}/>
   <KalmanHistoricalLearning key={"learning-"+timeframe} timeframe={timeframe}/>
+  <KalmanShadowPerformance key={"shadow-"+timeframe} timeframe={timeframe}/>
   <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {server?'Forecasts are recorded by the backend for all timeframes.':'Server performance unavailable; check worker and API.'} Historical replay is separate from live statistics. Calibrated uncertainty bands are not implemented yet.</small>
  </section>;
 }
