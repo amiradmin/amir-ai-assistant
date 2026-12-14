@@ -374,6 +374,40 @@ function KalmanRegimeMonitor({timeframe}){
  </section>;
 }
 
+function KalmanRegimeSpecialists({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ async function run(){
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-regime/specialists?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Specialist research API returned '+response.status);
+   const data=await response.json();
+   if(!c.signal.aborted&&data.timeframe===timeframe)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const label=v=>v?.replaceAll('_',' ')??'—';
+ const metric=v=>Number.isFinite(v)?fmt(v):'—';
+ const pct=v=>Number.isFinite(v)?fmt(v)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Regime-specific Ridge training · research · {timeframe}</summary>
+  <p>Train specialists and global Ridge on up to 20,000 closed candles. Chronological training, validation and untouched final test; only validation chooses the model for each regime and horizon.</p>
+  <button type="button" disabled={busy} onClick={run}>{busy?'Training and evaluating…':'Run specialist training'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{label(result.status)} · {result.samples} paired windows · {result.bars} candles</p>
+   {result.aggregate&&<><p>Train {result.train_n} · Validation {result.validation_n} · Test {result.test_n} · Global alpha {result.global_alpha}</p>
+    <h3>Final holdout · selected policy versus global Ridge and baseline</h3>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Policy MAE','Global MAE','Baseline MAE','Policy direction','Global direction','Samples'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.aggregate.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{metric(v.policy_mae)}</td><td>{metric(v.global_mae)}</td><td>{metric(v.baseline_mae)}</td><td>{pct(v.policy_accuracy)}</td><td>{pct(v.global_accuracy)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
+    <label>Regime comparison horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Train','Validation','Test','Specialist alpha','Validation choice','Specialist MAE','Global MAE','Baseline MAE','Policy MAE','Test readiness'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.groups.map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.train_n}</td><td>{g.validation_n}</td><td>{g.test_n}</td><td>{g.specialist_alpha??'—'}</td><td>{label(g.selected[horizon-1])}</td><td>{metric(v?.specialist?.mae)}</td><td>{metric(v?.global?.mae)}</td><td>{metric(v?.baseline_mae)}</td><td>{metric(v?.policy?.mae)}</td><td>{g.sufficient_test?'Descriptive':'Small sample'}</td></tr>})}</tbody></table></div>
+    <small>Specialists require {result.minimum_train} training and {result.minimum_validation} validation windows. Model choice requires a validation improvement of at least 1% over baseline. Baseline is unchanged price, not a directional signal. Test windows overlap; no live promotion or trading action.</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -457,6 +491,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
   <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
   <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
+  <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
