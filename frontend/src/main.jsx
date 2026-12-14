@@ -220,6 +220,7 @@ function walkForwardForecast(data,tf){
 
 function TradingReplay(){
  const [data,setData]=useState(null),[cost,setCost]=useState('0.5'),[tf,setTf]=useState('M15'),[model,setModel]=useState('ensemble'),[state,setState]=useState('Not run');
+ const [managed,setManaged]=useState(true);
  const controller=React.useRef(null);
  useEffect(()=>()=>controller.current?.abort(),[]);
  async function run(){
@@ -228,7 +229,7 @@ function TradingReplay(){
  try{const response=await fetch('/api/direct-forecasts?replay=1',{cache:'no-store',signal:c.signal});if(!response.ok)throw Error();const result=await response.json();if(!c.signal.aborted){setData(result.replays??{});setState('Complete')}}
  catch{if(!c.signal.aborted)setState('Replay unavailable')}
  }
- const rows=data?.[tf]??{}, selected=rows[model]?.[cost],curve=selected?.curve??[];
+ const rows=data?.[tf]??{}, resultFor=costs=>managed?costs?.[cost]?.managed:costs?.[cost], selected=resultFor(rows[model]),curve=selected?.curve??[];
  const low=Math.min(0,...curve),high=Math.max(0,...curve),span=high-low||1;
  const y=v=>10+(high-v)/span*100,x=i=>10+280*i/Math.max(1,curve.length-1);
  return <SignalDisclosure title="Trading replay · after costs" storageKey="decision/replay" defaultOpen={false}>
@@ -236,12 +237,14 @@ function TradingReplay(){
  <div className="manual-inputs"><label>Timeframe <select value={tf} onChange={e=>setTf(e.target.value)}>{Object.keys(DECISION_FRAMES).map(t=><option key={t}>{t}</option>)}</select></label>
  <label>Round-trip cost (USD/oz) <select value={cost} onChange={e=>setCost(e.target.value)}>{['0.25','0.5','1.0'].map(v=><option key={v}>{v}</option>)}</select></label>
  <label>Equity curve model <select value={model} onChange={e=>setModel(e.target.value)}>{[...WEIGHT_MODELS,'ensemble'].map(m=><option key={m} value={m}>{LABELS[m]??m}</option>)}</select></label>
+ <label>Exit policy <select value={managed?'atr':'time'} onChange={e=>setManaged(e.target.value==='atr')}><option value="atr">ATR stop / target</option><option value="time">Forecast target time</option></select></label>
  <button onClick={run} disabled={state==='Loading'}>Run historical replay</button></div><p role="status">{state}</p>
- {data&&<table><thead><tr>{['Model','Trades','Skipped','Net USD','Win %','Profit factor','Expectancy','Closed-trade drawdown','Mean / SD'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{Object.entries(rows).map(([m,costs])=>{const v=costs[cost];return <tr key={m}><td>{LABELS[m]??m}</td><td>{v?.trades??0}</td><td>{v?.skipped??0}</td><td>{fmt(v?.net)}</td><td>{fmt(v?.win_rate)}</td><td>{fmt(v?.profit_factor)}</td><td>{fmt(v?.expectancy)}</td><td>{fmt(v?.drawdown)}</td><td>{fmt(v?.trade_mean_sd)}</td></tr>})}</tbody></table>}
+ {data&&<table><thead><tr>{['Model','Trades','Skipped','Net USD','Win %','Profit factor','Expectancy','Closed-trade drawdown','Mean / SD'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{Object.entries(rows).map(([m,costs])=>{const v=resultFor(costs);return <tr key={m}><td>{LABELS[m]??m}</td><td>{v?.trades??0}</td><td>{v?.skipped??0}</td><td>{fmt(v?.net)}</td><td>{fmt(v?.win_rate)}</td><td>{fmt(v?.profit_factor)}</td><td>{fmt(v?.expectancy)}</td><td>{fmt(v?.drawdown)}</td><td>{fmt(v?.trade_mean_sd)}</td></tr>})}</tbody></table>}
  {data&&!Object.keys(rows).length&&<p>No completed forecasts for this timeframe.</p>}
  {curve.length>1&&<><h4>{LABELS[model]??model} · cumulative net USD per one-ounce trade</h4><svg viewBox="0 0 300 125" width="100%" role="img" aria-label="Simulated cumulative trade profit"><line x1="10" x2="290" y1={y(0)} y2={y(0)} stroke="currentColor" opacity=".4"/><polyline points={curve.map((v,i)=>x(i)+','+y(v)).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="2"/><text x="10" y="122" fontSize="9" fill="currentColor">Start</text><text x="290" y="122" textAnchor="end" fontSize="9" fill="currentColor">{fmt(curve.at(-1))} USD</text></svg></>}
+ {selected?.exits&&<p>Exit counts: {Object.entries(selected.exits).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')}</p>}
  {selected?.trades>0&&selected.trades<30&&<p>Exploratory: fewer than 30 simulated trades.</p>}
- <small>Last 30 days, up to 100 completed forecasts per model/frame. Entry at the first audited M1 open strictly after issuance, exit at recorded target close. Fixed one ounce, non-overlapping positions per model, skip missing audited windows and forecast moves no larger than cost. Costs are hypothetical all-in spread, commission and slippage assumptions, not broker quotes. Drawdown uses closed trades only. Mean/SD is unannualized per trade, not an annualized Sharpe ratio. No stop loss, take profit, regime breakdown or live decision-gate replay yet.</small>
+ <small>Last 30 days, up to 100 completed forecasts per model/frame. Entry at the first audited M1 open strictly after issuance, exit at recorded target close. Fixed one ounce, non-overlapping positions per model, skip missing audited windows and forecast moves no larger than cost. Costs are hypothetical all-in spread, commission and slippage assumptions, not broker quotes. Drawdown uses closed trades only. Mean/SD is unannualized per trade, not an annualized Sharpe ratio. ATR mode uses 14 prior audited M15 true ranges, a 1 ATR stop and 1.5 ATR target, or exits at the final M1 close. Stop wins ambiguous candles; gaps through stops use the bar open. Both modes reserve the entire forecast horizon to avoid overlapping trades. No regime breakdown or live decision-gate replay yet.</small>
  </SignalDisclosure>;
 }
 
