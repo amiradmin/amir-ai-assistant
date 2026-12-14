@@ -192,12 +192,16 @@ def shadow_performance(request):
                     "original_mae":sum(abs(o-a) for p,o,a,r in rows)/n if n else None,
                     "baseline_mae":sum(abs(r-a) for p,o,a,r in rows)/n if n else None,
                     "ridge_accuracy":100*sum(direction(p,r)==direction(a,r) for p,o,a,r in rows)/n if n else None})
-        latest=conn.execute("""SELECT horizon,predicted,original,target,origin,reference,model_created_at,issued_at FROM kalman_shadow_v1
+        latest=conn.execute("""SELECT horizon,predicted,original,target,origin,reference,model_created_at,issued_at,lower_bound,upper_bound FROM kalman_shadow_v1
             WHERE frame=%s AND origin=(SELECT max(origin) FROM kalman_shadow_v1 WHERE frame=%s)
             ORDER BY horizon""",(frame,frame)).fetchall()
-    return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
+        coverage=conn.execute("""SELECT horizon,count(*),avg((actual BETWEEN lower_bound AND upper_bound)::int)::double precision
+            FROM kalman_shadow_v1 WHERE frame=%s AND actual>0 AND evaluated_at IS NOT NULL AND lower_bound IS NOT NULL AND upper_bound IS NOT NULL
+            GROUP BY horizon ORDER BY horizon""",(frame,)).fetchall()
+    return Response({"timeframe":frame,"mode":"SHADOW_ONLY","uncertainty":saved[1].get("uncertainty") if saved else None,
+        "live_interval_coverage":[{"horizon":h,"n":n,"coverage":c} for h,n,c in coverage],"model":None if not saved else
         {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end"),"feature_minimum":saved[1].get("feature_minimum"),"warmup":saved[1].get("warmup"),"feature_windows":saved[1].get("feature_windows")},
-        "learning_monitor":dict(monitor[1],checked_at=monitor[0]) if monitor else None,"readiness":readiness,"stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at"),row)) for row in latest]})
+        "learning_monitor":dict(monitor[1],checked_at=monitor[0]) if monitor else None,"readiness":readiness,"stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at","lower_bound","upper_bound"),row)) for row in latest]})
 
 def main():
     with connection() as conn:
