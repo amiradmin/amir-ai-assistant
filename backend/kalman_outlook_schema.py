@@ -11,6 +11,9 @@ CREATE INDEX IF NOT EXISTS kalman_outlook_pending ON kalman_outlook_v1(frame,tar
 """
 
 SHADOW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kalman_learning_monitor (
+ frame TEXT PRIMARY KEY, checked_at TIMESTAMPTZ NOT NULL, payload JSONB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kalman_shadow_models (
  frame TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), payload JSONB NOT NULL
 );
