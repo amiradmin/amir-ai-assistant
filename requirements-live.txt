@@ -8,3 +8,5 @@ lightgbm>=4.5,<5
 xgboost-cpu>=2.1,<4
 
 statsmodels>=0.14.4,<0.15
+xgboost-cpu>=2.1,<4
+lightgbm>=4.5,<5
