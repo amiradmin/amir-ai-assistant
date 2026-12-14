@@ -522,6 +522,41 @@ function KalmanMultiframeResearch(){
  </details>;
 }
 
+function KalmanWalkforward({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[horizon,setHorizon]=useState(5),[profile,setProfile]=useState('SHORT');
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-walkforward?timeframe='+encodeURIComponent(timeframe)+'&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Walk-forward API returned '+response.status);
+   const data=await response.json();
+   if(!c.signal.aborted)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Walk-Forward Validation V1 · {timeframe} research</summary>
+  <p>Five chronological test blocks; matched V1, original OHLCV and short OHLCV profiles. Separate fit, calibration and validation before each test.</p>
+  <label>Assumed round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating five folds…':'Run walk-forward validation'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples} matched origins · cost {result.cost_bps} bps</p>
+   {result.summary&&<><label>Horizon <select value={horizon} onChange={v=>setHorizon(Number(v.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Profile','Test Brier','Baseline','Brier wins','Positive folds','Negative folds','Signals','Coverage','Active accuracy','Net bps/origin','Research gate'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.summary).map(([k,rows])=>{const v=rows.find(a=>a.horizon===horizon);return <tr key={k}><td>{k}</td><td>{num(v?.brier)}</td><td>{num(v?.baseline_brier)}</td><td>{v?.baseline_wins??'—'}/{v?.folds??'—'}</td><td>{v?.positive_folds??'—'}</td><td>{v?.negative_folds??'—'}</td><td>{v?.signals??'—'}</td><td>{pct(v?.coverage)}</td><td>{pct(v?.active_accuracy)}</td><td>{num(v?.mean_net_bps_per_origin)}</td><td>{v?.research_gate??'—'}</td></tr>})}</tbody></table></div>
+    <label>Fold details <select value={profile} onChange={v=>setProfile(v.target.value)}>{Object.keys(result.summary).map(k=><option key={k}>{k}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Fold','Start UTC','Test origins','Model','Brier','Baseline','Signals','Net bps/origin','Regimes'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.folds.map(f=>{const v=f.models[profile]?.stats?.find(a=>a.horizon===horizon);return <tr key={f.fold}><td>{f.fold}</td><td>{new Date(f.test_start*1000).toISOString().slice(0,16).replace('T',' ')}</td><td>{f.test_n}</td><td>{v?.model??'—'}</td><td>{num(v?.brier)}</td><td>{num(v?.baseline_brier)}</td><td>{v?.policy?.signals??'—'}</td><td>{num(v?.policy?.mean_net_bps_per_origin)}</td><td>{Object.entries(f.regime_distribution).map(([k,n])=>k+': '+n).join(' · ')}</td></tr>})}</tbody></table></div>
+    <small>{result.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -608,6 +643,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
   <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
   <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
+  <KalmanWalkforward key={timeframe} timeframe={timeframe}/>
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
