@@ -38,7 +38,39 @@ def policy(p,means,cost,threshold):
     confidence=np.where(direction==1,p[:,2],p[:,0])
     return np.where((confidence>=threshold)&(abs(ev)>cost)&(confidence>p[:,1]),direction,0)
 
-def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
+def feature_blocks(experiment,profile):
+    from assistant.kalman_walkforward_v2 import CONFIGS
+    blocks={"kalman":(0,4),"momentum_volatility":(4,12),"regime":(12,20)}
+    offset=20
+    if profile=="ENHANCED":
+        for key in CONFIGS[experiment]:
+            parts=(("trend_momentum",7),("volatility_candles",17),("structure",6),("volume",3),("time",4)) if key=="SHORT" else ((key,10),)
+            for name,size in parts:
+                blocks[name]=(offset,offset+size)
+                offset+=size
+    return blocks
+
+def importance(model,calibrator,x,y,origins,blocks,pv):
+    # Circular shifts of whole UTC-day blocks are not required to be iid.
+    # Shift contiguous ordered rows together for correlated group perturbation.
+    # Descriptive validation sensitivity, not causal importance.
+    baseline=float(brier(pv,y).mean())
+    rng=np.random.default_rng(42)
+    out={}
+    if len(x)<100:
+        return out
+    shifts=rng.integers(max(1,len(x)//10),max(2,9*len(x)//10),size=3)
+    for name,(lo,hi) in blocks.items():
+        changes=[]
+        for shift in shifts:
+            altered=x.copy()
+            altered[:,lo:hi]=np.roll(x[:,lo:hi],int(shift),axis=0)
+            p=calibrator.predict_proba(log_features(model.predict_proba(altered)))
+            changes.append(float(brier(p,y).mean())-baseline)
+        out[name]=float(np.mean(changes))
+    return out
+
+def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.,classifier="AUTO",explain=False):
     data=build_samples(primary,contexts,experiment)
     n=len(data); matched=sum(r[3] is not None for r in data)
     if n<3000 or matched<1000:
@@ -46,7 +78,10 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
     results={name:{h:[] for h in range(1,6)} for name in ("V1_FEATURES","ENHANCED")}
     folds=[]
     band=cost+margin
-    _,missing=candidates()
+    available,missing=candidates()
+    names=[name for name,_ in available]
+    if classifier!="AUTO" and classifier not in names:
+        return {"status":"CLASSIFIER_UNAVAILABLE","classifier":classifier,"available_classifiers":names,"unavailable_classifiers":missing,"samples":matched}
     for i in range(5):
         start=int(n*(5+i)/10); end=int(n*(6+i)/10)
         c=data[start][0]; stop=data[end][0] if end<n else data[-1][1]+1
@@ -72,11 +107,14 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
                 means=np.array([r[fit & (y==j)].mean() for j in range(3)])
                 ranked=[]
                 for model_name,model in candidates()[0]:
+                    if classifier!="AUTO" and model_name!=classifier:
+                        continue
                     model.fit(x[fit],y[fit])
                     calibrator=LogisticRegression(C=1,max_iter=500).fit(log_features(model.predict_proba(x[cal])),y[cal])
                     pv=calibrator.predict_proba(log_features(model.predict_proba(x[val])))
                     ranked.append((float(brier(pv,y[val]).mean()),model_name,model,calibrator,pv))
                 vb,mname,model,calibrator,pv=min(ranked,key=lambda v:v[0])
+                sensitivity=importance(model,calibrator,x[val],y[val],o[val],feature_blocks(experiment,name),pv) if explain else {}
                 baseline_val=float(brier(np.tile(prior,(val.sum(),1)),y[val]).mean())
                 threshold=None; best=0.
                 if vb<baseline_val:
@@ -96,7 +134,7 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
                               "class_accuracy":float(np.mean(p.argmax(axis=1)==y[test])),
                               "class_counts":np.bincount(y[test],minlength=3).tolist(),
                               "fit_class_mean_bps":means.tolist(),"policy":s,
-                              "validation_net_bps_per_origin":best})
+                              "validation_net_bps_per_origin":best,"validation_feature_sensitivity":sensitivity})
                 results[name][h+1].append((o[test],actions,r[test],gap,p,y[test],stats[-1]))
     summary={}
     for name,by_h in results.items():
@@ -113,10 +151,12 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
             negative=sum(v[6]["policy"]["mean_net_bps_per_origin"]<0 for v in records)
             ci=interval(net,o,900); long_ci=ci["5"]["interval"]
             gate=len(records)==5 and wins>=4 and positive>=4 and negative==0 and s["signals"]>=100 and long_ci is not None and long_ci[0]>0
+            importance_keys=set().union(*(v[6]["validation_feature_sensitivity"].keys() for v in records))
+            sensitivity={k:float(np.mean([v[6]["validation_feature_sensitivity"][k] for v in records if k in v[6]["validation_feature_sensitivity"]])) for k in sorted(importance_keys)}
             summary[name].append({"horizon":h,"folds":len(records),"n":len(o),
                 "brier":float(brier(p,y).mean()),"brier_gap":float(gap.mean()),
                 "class_accuracy":float(np.mean(p.argmax(axis=1)==y)),
-                "class_counts":np.bincount(y,minlength=3).tolist(),
+                "class_counts":np.bincount(y,minlength=3).tolist(),"validation_feature_sensitivity":sensitivity,
                 "baseline_wins":wins,"positive_folds":positive,"negative_folds":negative,
                 "policy":s,"net_interval_by_block_days":ci,
                 "brier_gap_interval_by_block_days":interval(gap,o,900),
@@ -124,5 +164,5 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE",margin=1.):
                 "research_gate":"PASS_DESCRIPTIVE" if gate else "REJECT"})
     return {"status":"RESEARCH_ONLY","version":"directional-v2","experiment":experiment,"samples":matched,
             "primary_samples":n,"cost_bps":cost,"margin_bps":margin,"label_band_bps":band,
-            "class_order":["DOWN","NEUTRAL","UP"],"unavailable_classifiers":missing,"folds":folds,"summary":summary,
-            "note":"Three-class labels use close-to-close movement beyond cost plus margin. Expected movement approximated using fit-only unconditional class means. Validation selects calibrated model and threshold; test signals non-overlapping per horizon. Multiclass Brier is sum across three classes, not comparable to binary Brier. Block intervals exploratory; no multiple-testing correction, executable P&L or live promotion."}
+            "classifier":classifier,"available_classifiers":names,"feature_importance_enabled":explain,"class_order":["DOWN","NEUTRAL","UP"],"unavailable_classifiers":missing,"folds":folds,"summary":summary,
+            "note":"Three-class labels use close-to-close movement beyond cost plus margin. Expected movement approximated using fit-only unconditional class means. Validation selects calibrated model and threshold; test signals non-overlapping per horizon. Multiclass Brier is sum across three classes, not comparable to binary Brier. Feature sensitivity is mean validation Brier increase after group-wise circular shifts; not causal importance or test-based selection. Block intervals exploratory; no multiple-testing correction, executable P&L or live promotion."}
