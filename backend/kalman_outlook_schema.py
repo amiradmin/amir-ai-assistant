@@ -30,5 +30,7 @@ CREATE TABLE IF NOT EXISTS kalman_shadow_v1 (
  actual DOUBLE PRECISION, evaluated_at TIMESTAMPTZ,
  PRIMARY KEY(frame,origin,horizon), CHECK(issued_at>=origin AND issued_at<target)
 );
+ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS lower_bound DOUBLE PRECISION;
+ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS upper_bound DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS kalman_shadow_pending ON kalman_shadow_v1(frame,target) WHERE actual IS NULL;
 """
