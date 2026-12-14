@@ -143,10 +143,18 @@ function KalmanMultiFrame({tf,onSelect}){
  const m5=rows.find(r=>r.tf==='M5'),m15=rows.find(r=>r.tf==='M15'),m1=rows.find(r=>r.tf==='M1');
  const bias=m5.trend===m15.trend&&['Bullish','Bearish'].includes(m15.trend)?m15.trend:'No aligned bias';
  const timing=bias===m1.trend?'M1 direction aligned; entry rules not implemented.':'Waiting for M1 directional alignment.';
- return <section className="panel" style={{marginBottom:16}}>
+ const required=[m15,m5,m1],dataReady=required.every(r=>r.status==='Ready');
+ const direction=bias==='Bullish'?1:bias==='Bearish'?-1:0;
+ const aligned=dataReady&&direction!==0;
+ const m1Opposes=aligned&&(direction===1?m1.trend==='Bearish':m1.trend==='Bullish');
+ const prepare=aligned&&!m1Opposes;
+ const action=prepare?(direction===1?'PREPARE BUY':'PREPARE SELL'):'WAIT';
+ const reason=!snapshot?'Loading closed candles.':!dataReady?'M15, M5 and M1 must have fresh verified data.':!direction?'M15 and M5 do not agree on a directional trend.':m1Opposes?'M1 is moving against the higher-timeframe bias.':m1.trend!==bias?'Watch for M1 directional confirmation.':'Direction is aligned; wait for a validated pullback and trigger.';
+ const checks=[['Fresh verified M15, M5 and M1 data',dataReady],['M15 and M5 directional agreement',aligned],['M1 not opposing the bias',aligned&&!m1Opposes],['M1 directional confirmation',aligned&&m1.trend===bias],['Pullback and entry trigger',null],['Risk and execution checks',null]];
+ return <><section className="panel" style={{marginBottom:16}}>
   <div className="heading"><div><h2>Multi-Timeframe Kalman Intelligence</h2><p>XAUUSD · Select a timeframe to update the chart</p></div><small>{snapshot?'Refreshed '+new Date(snapshot.at).toISOString().slice(11,19)+' UTC':'Loading…'}</small></div>
   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(175px,1fr))',gap:12}}>
-   {rows.map(r=><button type="button" key={r.tf} aria-pressed={tf===r.tf} onClick={()=>onSelect(r.tf)} style={{textAlign:'left',padding:14,border:tf===r.tf?'1px solid #3c8aff':'1px solid #354154',borderRadius:8,background:tf===r.tf?'rgba(60,138,255,.12)':'transparent',color:'inherit'}}>
+   {rows.map(r=><button type="button" key={r.tf} aria-pressed={tf===r.tf} onClick={()=>onSelect(r.tf)} style={{display:'block',width:'100%',minWidth:0,whiteSpace:'normal',overflowWrap:'anywhere',boxSizing:'border-box',textAlign:'left',padding:14,border:tf===r.tf?'1px solid #3c8aff':'1px solid #354154',borderRadius:8,background:tf===r.tf?'rgba(60,138,255,.12)':'transparent',color:'inherit'}}>
     <strong>{r.tf}</strong><p className={r.trend==='Bullish'?'green':r.trend==='Bearish'?'red':''}>{snapshot?r.trend:'Loading…'}</p>
     <div style={{fontSize:24,fontWeight:700}}>{fmt(r.score)}</div><small>Trend score</small>
     <div style={{height:5,background:'#354154',borderRadius:4,margin:'8px 0'}}><div style={{height:5,borderRadius:4,width:r.status==='Ready'?Math.min(100,Math.abs(r.score)/3*100)+'%':'0%',background:r.trend==='Bullish'?'#20c997':r.trend==='Bearish'?'#f05268':'#8996a9'}}/></div>
@@ -161,7 +169,16 @@ function KalmanMultiFrame({tf,onSelect}){
    <div className="metric"><small>Entry status</small><strong>WAIT</strong><small>{bias==='No aligned bias'?'M15 and M5 must agree.':timing}</small></div>
   </div>
   <small>Experimental thresholds: score ≥ +1 bullish, ≤ −1 bearish, otherwise flat. Only recent, consecutive, verified closed candles count toward alignment. H1/H4 are context; M1 is timing. No trade-entry signal or order execution.</small>
- </section>;
+ </section>
+ <section className="panel" style={{marginBottom:16}}>
+  <div className="heading"><div><h2>Kalman Position Advisor</h2><p>XAUUSD · Experimental preparation signals · Manual trading only</p></div><span className="pill">Research</span></div>
+  <div style={{padding:16,border:'1px solid #354154',borderRadius:8,marginBottom:16}} role="status"><small>Setup status</small><h2 className={action==='PREPARE BUY'?'green':action==='PREPARE SELL'?'red':''}>{action}</h2><p>{reason}</p><small>Entry authorization: WAIT · Preparation is not an entry signal.</small></div>
+  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:16}}>
+   <div><h3>Entry checklist</h3>{checks.map(([label,pass])=><div key={label} style={{display:'flex',justifyContent:'space-between',gap:12,padding:'9px 0',borderBottom:'1px solid #26303e'}}><span>{label}</span><strong className={pass===true?'green':''}>{pass===null?'Pending':pass?'Pass':'Wait'}</strong></div>)}</div>
+   <div><h3>Position plan</h3>{['Entry price','Stop loss','Take profit','Reward / risk'].map(label=><div key={label} style={{display:'flex',justifyContent:'space-between',padding:'9px 0',borderBottom:'1px solid #26303e'}}><span>{label}</span><small>Pending</small></div>)}<p>Levels remain unavailable until entry and risk rules are implemented and tested.</p></div>
+  </div>
+  <small>PREPARE requires verified M15/M5 agreement and a ready, non-opposing M1 trend. No automatic orders, no validated trading edge.</small>
+ </section></>;
 }
 
 const DECISION_FRAMES={M15:900,H1:3600,H4:14400};
