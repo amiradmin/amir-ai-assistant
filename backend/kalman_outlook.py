@@ -135,6 +135,29 @@ def learning(request):
         first=utc(bars[0]["time"]).isoformat() if bars else None,
         last=utc(bars[-1]["time"]).isoformat() if bars else None))
 
+@api_view(["GET"])
+def shadow_performance(request):
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    with connection() as conn:
+        saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
+        stats=[]
+        for h in range(1,6):
+            rows=conn.execute("""SELECT predicted,original,actual,reference FROM kalman_shadow_v1
+                WHERE frame=%s AND horizon=%s AND actual>0 ORDER BY origin DESC LIMIT 2000""",(frame,h)).fetchall()
+            n=len(rows)
+            mae=lambda i: sum(abs(r[i]-r[2]) for r in rows)/n if n else None
+            acc=lambda i: 100*sum(direction(r[i],r[3])==direction(r[2],r[3]) for r in rows)/n if n else None
+            stats.append({"horizon":h,"n":n,"ridge_mae":mae(0),"original_mae":mae(1),"baseline_mae":mae(3),
+                          "ridge_accuracy":acc(0),"original_accuracy":acc(1)})
+        latest=conn.execute("""SELECT horizon,predicted,original,target,origin FROM kalman_shadow_v1
+            WHERE frame=%s AND origin=(SELECT max(origin) FROM kalman_shadow_v1 WHERE frame=%s)
+            ORDER BY horizon""",(frame,frame)).fetchall()
+    return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
+        {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"]},
+        "stats":stats,"latest":[dict(zip(("horizon","predicted","original","target","origin"),row)) for row in latest]})
+
 def main():
     with connection() as conn:
         conn.execute(SCHEMA)
