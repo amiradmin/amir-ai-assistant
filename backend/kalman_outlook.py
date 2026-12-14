@@ -143,6 +143,34 @@ def shadow_performance(request):
         return Response({"detail":"Invalid timeframe"},status=422)
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
+        from assistant.kalman_learning import feature_profile
+        from assistant.kalman_sessions import tail
+        from .kalman_sessions import session_gap
+        step=INTERVALS[frame]
+        now=time.time()
+        bars=fetch_bars(conn,"XAUUSD_l",frame,180)
+        version=saved[1].get("version") if saved else None
+        adaptive=version in ("ridge-adaptive-v4","ridge-m15-v5")
+        minimum,warmup,_=feature_profile(step,version=="ridge-m15-v5") if adaptive else (40,20,())
+        gap=session_gap(conn) if version in ("ridge-session-v3","ridge-adaptive-v4","ridge-m15-v5") else None
+        recent=tail([b for b in bars if b["time"]+step<=now],step,gap)
+        last=bars[-1] if bars else None
+        origin=last["time"]+step if last else None
+        if not saved:
+            reason="NO_TRAINED_MODEL"
+        elif not last:
+            reason="NO_CANDLES"
+        elif last.get("source")!="ea_utc":
+            reason="UNVERIFIED_SOURCE"
+        elif not origin<=now<origin+step:
+            reason="STALE_OR_UNCLOSED"
+        elif len(recent)<minimum:
+            reason="WARMUP_OR_DATA_GAP"
+        elif saved[0].timestamp()>origin or saved[1]["target_end"]>origin:
+            reason="WAIT_NEXT_ORIGIN"
+        else:
+            reason="INPUTS_READY"
+        readiness={"status":reason,"available":len(recent),"required":minimum,"warmup":warmup,"origin":origin}
         stats=[]
         for h in range(1,6):
             rows=conn.execute("""SELECT predicted,original,actual,reference FROM kalman_shadow_v1
@@ -168,7 +196,7 @@ def shadow_performance(request):
             ORDER BY horizon""",(frame,frame)).fetchall()
     return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
         {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end"),"feature_minimum":saved[1].get("feature_minimum"),"warmup":saved[1].get("warmup"),"feature_windows":saved[1].get("feature_windows")},
-        "stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at"),row)) for row in latest]})
+        "readiness":readiness,"stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at"),row)) for row in latest]})
 
 def main():
     with connection() as conn:
