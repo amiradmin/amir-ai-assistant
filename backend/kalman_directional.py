@@ -157,6 +157,10 @@ def directional_v2(request):
     from assistant.kalman_multiframe import STEPS
     frame=request.query_params.get("timeframe","M15")
     experiment=request.query_params.get("experiment","ADAPTIVE")
+    classifier=request.query_params.get("classifier","AUTO").upper()
+    explain=request.query_params.get("explain","0")=="1"
+    if classifier not in ("AUTO","LOGISTIC","GRADIENT_BOOSTING","XGBOOST","LIGHTGBM"):
+        return Response({"detail":"Invalid classifier"},status=422)
     if frame!="M15" or experiment not in CONFIGS:
         return Response({"detail":"Invalid M15 experiment","experiments":list(CONFIGS)},status=422)
     try:
@@ -189,5 +193,5 @@ def directional_v2(request):
                 contexts[f]=[dict(zip(("time","close","source"),row)) for row in reversed(rows)]
     from threadpoolctl import threadpool_limits
     with threadpool_limits(limits=1):
-        result=evaluate(primary,contexts,cost,experiment,margin)
+        result=evaluate(primary,contexts,cost,experiment,margin,classifier,explain)
     return Response(dict(result,timeframe=frame,bars=len(primary),cost_bps=cost))
