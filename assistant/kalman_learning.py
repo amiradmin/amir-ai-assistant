@@ -5,8 +5,32 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
 
-def examples(bars, step, scheduled_gap=None):
+def feature_profile(step):
+    if step==3600:
+        return 16,12,(3,5,10,15)
+    if step==14400:
+        return 12,8,(2,3,6,10)
+    return 40,20,(5,10,20,30)
+
+def extract_features(history,step,scheduled_gap=None,adaptive=False):
+    minimum,warmup,windows=feature_profile(step) if adaptive else (40,20,(5,10,20,30))
+    if len(history)<minimum:
+        return None
+    history=history[-180:]
+    k=estimate_trend(history,step,warmup=warmup,scheduled_gap=scheduled_gap)[-1]
+    if not k["ready"]:
+        return None
+    prices=np.array([v["close"] for v in history])
+    ref=prices[-1]
+    returns=np.diff(np.log(prices))
+    x=[k["slope_bps_per_bar"],k["trend_score"],k["innovation_bps"],10000*np.log(k["filtered_price"]/ref)]
+    for w in windows:
+        x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
+    return np.array(x)
+
+def examples(bars, step, scheduled_gap=None, adaptive=False):
     from assistant.kalman_sessions import adjacent
+    minimum=feature_profile(step)[0] if adaptive else 40
     segment=[]
     for b in bars:
         if b.get("source") not in ("ea_utc","historical_csv") or not np.isfinite(b["close"]) or b["close"]<=0:
@@ -15,23 +39,17 @@ def examples(bars, step, scheduled_gap=None):
         if segment and (not adjacent(segment[-1]["time"],b["time"],step,scheduled_gap) or b["source"]!=segment[-1]["source"]):
             segment=[]
         segment.append(b)
-        if len(segment)<45:
+        if len(segment)<minimum+5:
             continue
         i=len(segment)-6
-        # Keep target timestamps identical to the live nominal horizon.
         if any(segment[i+h]["time"]!=segment[i]["time"]+h*step for h in range(1,6)):
             continue
         history=segment[max(0,i-179):i+1]
-        k=estimate_trend(history,step,scheduled_gap=scheduled_gap)[-1]
-        prices=np.array([v["close"] for v in history])
-        ref=prices[-1]
-        returns=np.diff(np.log(prices))
-        x=[k["slope_bps_per_bar"],k["trend_score"],k["innovation_bps"],
-           10000*np.log(k["filtered_price"]/ref)]
-        for w in (5,10,20,30):
-            x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
+        x=extract_features(history,step,scheduled_gap,adaptive)
+        if x is None:
+            continue
         actual=np.array([v["close"] for v in segment[i+1:i+6]])
-        yield history[-1]["time"]+step,segment[-1]["time"]+step,x,ref,actual
+        yield history[-1]["time"]+step,segment[-1]["time"]+step,x,history[-1]["close"],actual
 
 def evaluate(bars,step):
     data=list(examples(bars,step))
