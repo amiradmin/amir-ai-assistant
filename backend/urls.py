@@ -109,3 +109,6 @@ urlpatterns += [path("kalman-multiframe",multiframe_research)]
 
 from .kalman_directional import walkforward_research
 urlpatterns += [path("kalman-walkforward",walkforward_research)]
+
+from .kalman_directional import walkforward_v2
+urlpatterns += [path("kalman-walkforward/v2",walkforward_v2)]
