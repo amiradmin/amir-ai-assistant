@@ -151,12 +151,23 @@ def shadow_performance(request):
             acc=lambda i: 100*sum(direction(r[i],r[3])==direction(r[2],r[3]) for r in rows)/n if n else None
             stats.append({"horizon":h,"n":n,"ridge_mae":mae(0),"original_mae":mae(1),"baseline_mae":mae(3),
                           "ridge_accuracy":acc(0),"original_accuracy":acc(1)})
+        current_stats=[]
+        if saved:
+            for h in range(1,6):
+                rows=conn.execute("""SELECT predicted,original,actual,reference FROM kalman_shadow_v1
+                    WHERE frame=%s AND horizon=%s AND model_created_at=%s AND actual>0 ORDER BY origin DESC LIMIT 2000""",(frame,h,saved[0])).fetchall()
+                n=len(rows)
+                current_stats.append({"horizon":h,"n":n,
+                    "ridge_mae":sum(abs(p-a) for p,o,a,r in rows)/n if n else None,
+                    "original_mae":sum(abs(o-a) for p,o,a,r in rows)/n if n else None,
+                    "baseline_mae":sum(abs(r-a) for p,o,a,r in rows)/n if n else None,
+                    "ridge_accuracy":100*sum(direction(p,r)==direction(a,r) for p,o,a,r in rows)/n if n else None})
         latest=conn.execute("""SELECT horizon,predicted,original,target,origin FROM kalman_shadow_v1
             WHERE frame=%s AND origin=(SELECT max(origin) FROM kalman_shadow_v1 WHERE frame=%s)
             ORDER BY horizon""",(frame,frame)).fetchall()
     return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
-        {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"]},
-        "stats":stats,"latest":[dict(zip(("horizon","predicted","original","target","origin"),row)) for row in latest]})
+        {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end")},
+        "stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin"),row)) for row in latest]})
 
 def main():
     with connection() as conn:
