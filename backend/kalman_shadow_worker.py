@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection, fetch_bars
-from assistant.kalman_shadow import train, predict, model_version
+from assistant.kalman_shadow import train, predict, model_version, interval_bounds, INTERVAL_VERSION
 from backend.kalman_analysis import annotate_bars, INTERVALS
 from backend.kalman_outlook import projection, utc
 from backend.kalman_outlook_schema import SHADOW_SCHEMA
@@ -34,7 +34,7 @@ def ensure_model(frame,step):
         if future[-1]["time"]+step>cutoff:
             new_eligible+=1
     age=time.time()-saved[0].timestamp() if saved else None
-    current=bool(saved and saved[1].get("version")==model_version(step) and "uncertainty" in saved[1])
+    current=bool(saved and saved[1].get("version")==model_version(step) and saved[1].get("interval_version")==INTERVAL_VERSION)
     due=not current or (new_eligible>0 and (age>=21600 or (age>=1800 and new_eligible>=30)))
     status={"eligible":eligible,"live_eligible":live_eligible,"new_eligible":new_eligible if saved else None,
             "closed_candles":len(bars),"live_closed_candles":sum(b["source"]=="ea_utc" for b in bars),
@@ -57,12 +57,12 @@ def ensure_model(frame,step):
         publish("INSUFFICIENT_SPLITS")
         logging.warning("Shadow %s: insufficient training splits; %s eligible origins",frame,eligible)
         return saved
-    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")==model_version(step) and "uncertainty" in saved[1]:
+    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")==model_version(step) and saved[1].get("interval_version")==INTERVAL_VERSION:
         return saved
     with connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(847199)")
         current=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if current and current[1].get("version")==model_version(step) and current[1]["target_end"]>=model["target_end"] and "uncertainty" in current[1]:
+        if current and current[1].get("version")==model_version(step) and current[1]["target_end"]>=model["target_end"] and current[1].get("interval_version")==INTERVAL_VERSION:
             return current
         if current:
             conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,current[0],Jsonb(current[1])))
@@ -107,15 +107,17 @@ def cycle(frame,step,saved):
                 if created.timestamp()<=origin and model["target_end"]<=origin:
                     prices=predict(model,recent,step,gap)
                     if prices:
+                        adaptive_bounds=interval_bounds(model,recent,step,prices,gap)
                         for h,(p,o) in enumerate(zip(prices,original),1):
                             u=model.get("uncertainty") or {}
                             radius=u.get("radius",[])
                             q=radius[h-1] if len(radius)==5 else None
                             lower,upper=(p*exp(-q),p*exp(q)) if isinstance(q,(int,float)) and isfinite(q) and 0<=q<10 else (None,None)
-                            conn.execute("""INSERT INTO kalman_shadow_v1(frame,origin,horizon,target,issued_at,model_created_at,reference,predicted,original,lower_bound,upper_bound)
-                                SELECT %s,%s,%s,%s,clock_timestamp(),%s,%s,%s,%s,%s,%s
+                            adaptive_lower,adaptive_upper=adaptive_bounds[h-1]
+                            conn.execute("""INSERT INTO kalman_shadow_v1(frame,origin,horizon,target,issued_at,model_created_at,reference,predicted,original,lower_bound,upper_bound,adaptive_lower_bound,adaptive_upper_bound)
+                                SELECT %s,%s,%s,%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s
                                 WHERE clock_timestamp()<%s ON CONFLICT(frame,origin,horizon) DO NOTHING""",
-                                (frame,utc(origin),h,utc(origin+h*step),created,reference,p,o,lower,upper,utc(origin+step)))
+                                (frame,utc(origin),h,utc(origin+h*step),created,reference,p,o,lower,upper,adaptive_lower,adaptive_upper,utc(origin+step)))
         conn.execute("""UPDATE kalman_shadow_v1 f SET actual=b.close,evaluated_at=clock_timestamp()
             FROM market_bars b WHERE f.frame=%s AND f.actual IS NULL AND f.target<=clock_timestamp()
             AND b.symbol='XAUUSD_l' AND b.timeframe=f.frame AND b.source='ea_utc'
