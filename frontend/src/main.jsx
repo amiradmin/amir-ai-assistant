@@ -596,6 +596,41 @@ function KalmanWalkforwardV2(){
  </details>;
 }
 
+function KalmanDirectionalV2(){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[margin,setMargin]=useState('1'),[experiment,setExperiment]=useState('ADAPTIVE'),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=[cost,margin].every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=100);
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-directional/v2?timeframe=M15&experiment='+encodeURIComponent(experiment)+'&cost_bps='+encodeURIComponent(cost)+'&margin_bps='+encodeURIComponent(margin),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Directional V2 API returned '+response.status);
+   const data=await response.json();if(!c.signal.aborted)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Directional Intelligence V2 · cost-aware three-class research</summary>
+  <p>DOWN / NEUTRAL / UP outcomes, calibrated probabilities and approximate expected movement. Five purged test folds; non-overlapping signals.</p>
+  <label>Experiment <select value={experiment} onChange={v=>setExperiment(v.target.value)} disabled={busy}>{['ADAPTIVE','M1','M5','H1_SHORT','M5_H1_SHORT','ADAPTIVE_M5_H1'].map(k=><option key={k}>{k}</option>)}</select></label>
+  <label>Round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
+  <label>Extra label margin (bps) <input type="number" min="0" max="100" step=".1" value={margin} onChange={v=>setMargin(v.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating…':'Run directional V2'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.experiment} · {result.samples} matched origins · label band ±{result.label_band_bps??'—'} bps</p>
+   {result.unavailable_classifiers?.length>0&&<p>Optional classifiers not installed: {result.unavailable_classifiers.join(', ')}</p>}
+   {result.summary&&<><label>Horizon <select value={horizon} onChange={v=>setHorizon(Number(v.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Profile','Folds','DOWN / NEUTRAL / UP','Brier gap','Class accuracy','BUY','SELL','WAIT','Active accuracy','Net bps/signal','5-day net interval','Gate'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.summary).map(([k,rows])=>{const v=rows.find(a=>a.horizon===horizon),p=v?.policy;return <tr key={k}><td>{k}</td><td>{v?.folds??0}/5</td><td>{v?.class_counts?.join(' / ')??'—'}</td><td>{num(v?.brier_gap)}</td><td>{pct(v?.class_accuracy)}</td><td>{p?.buy??'—'}</td><td>{p?.sell??'—'}</td><td>{p?.wait??'—'}</td><td>{pct(p?.directional_accuracy)}</td><td>{num(p?.mean_net_bps)}</td><td>{v?.net_interval_by_block_days?.['5']?.interval?.map(num).join(' to ')??'—'}</td><td>{v?.research_gate??'—'}</td></tr>})}</tbody></table></div>
+    <small>{result.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -684,6 +719,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
   <KalmanWalkforward key={timeframe} timeframe={timeframe}/>
   {timeframe==="M15"&&<KalmanWalkforwardV2/>}
+  {timeframe==="M15"&&<KalmanDirectionalV2/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
