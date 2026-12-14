@@ -4,23 +4,13 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
-from assistant.kalman_learning import examples
+from assistant.kalman_learning import examples, extract_features, feature_profile
 
-def features(history,step,scheduled_gap=None):
-    if len(history)<40:
-        return None
-    history=history[-180:]
-    k=estimate_trend(history,step,scheduled_gap=scheduled_gap)[-1]
-    prices=np.array([v["close"] for v in history])
-    ref=prices[-1]
-    returns=np.diff(np.log(prices))
-    x=[k["slope_bps_per_bar"],k["trend_score"],k["innovation_bps"],10000*np.log(k["filtered_price"]/ref)]
-    for w in (5,10,20,30):
-        x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
-    return np.array(x)
+def features(history,step,scheduled_gap=None,adaptive=False):
+    return extract_features(history,step,scheduled_gap,adaptive)
 
 def train(bars,step,scheduled_gap=None):
-    data=list(examples(bars,step,scheduled_gap))
+    data=list(examples(bars,step,scheduled_gap,adaptive=True))
     if len(data)<500:
         return None
     origin=np.array([r[0] for r in data])
@@ -60,14 +50,14 @@ def train(bars,step,scheduled_gap=None):
             "baseline_mae":float(np.mean(np.abs(r-a)))})
     model=fitted(np.ones(len(data),dtype=bool),days)
     scaler,ridge=model.steps[0][1],model.steps[1][1]
-    return {"version":"ridge-session-v3","samples":len(data),"target_end":int(target.max()),
+    return {"version":"ridge-adaptive-v4","samples":len(data),"target_end":int(target.max()),
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
             "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
-            "half_life_days":days,"historical":historical,"holdout_start":int(c2),
+            "feature_minimum":feature_profile(step)[0],"warmup":feature_profile(step)[1],"feature_windows":list(feature_profile(step)[2]),"half_life_days":days,"historical":historical,"holdout_start":int(c2),
             "historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
 def predict(model,history,step,scheduled_gap=None):
-    x=features(history,step,scheduled_gap)
+    x=features(history,step,scheduled_gap,adaptive=model.get('version')=='ridge-adaptive-v4')
     if x is None:
         return None
     y=np.asarray(model["coef"])@((x-model["mean"])/model["scale"])+model["intercept"]
