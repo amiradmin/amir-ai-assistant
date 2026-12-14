@@ -8,7 +8,7 @@ INTERVALS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 SOURCES = {"ea_utc", "historical_csv"}
 
 
-def annotate_bars(bars, timeframe, *, now=None):
+def annotate_bars(bars, timeframe, *, now=None, scheduled_gap=None):
     interval = INTERVALS[timeframe]
     now = time.time() if now is None else now
     result = [dict(bar, kalman=None) for bar in bars]
@@ -18,7 +18,7 @@ def annotate_bars(bars, timeframe, *, now=None):
         if not segment:
             return
         try:
-            estimates = estimate_trend([result[i] for i in segment], interval)
+            estimates = estimate_trend([result[i] for i in segment], interval, scheduled_gap=scheduled_gap)
         except (ValueError, ArithmeticError):
             return
         for i, estimate in zip(segment, estimates):
