@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection, fetch_bars
-from assistant.kalman_shadow import train, predict
+from assistant.kalman_shadow import train, predict, model_version
 from backend.kalman_analysis import annotate_bars, INTERVALS
 from backend.kalman_outlook import projection, utc
 from backend.kalman_outlook_schema import SHADOW_SCHEMA
@@ -16,7 +16,7 @@ from assistant.kalman import estimate_trend
 def ensure_model(frame,step):
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if saved and saved[1].get("version")=="ridge-adaptive-v4" and time.time()-saved[0].timestamp()<21600:
+        if saved and saved[1].get("version")==model_version(step) and time.time()-saved[0].timestamp()<21600:
             return saved
         raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
             FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
@@ -26,14 +26,14 @@ def ensure_model(frame,step):
     bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
     model=train(bars,step,gap)
     if model is None:
-        logging.warning("Shadow %s: insufficient training data; %s eligible origins from %s candles",frame,sum(1 for _ in examples(bars,step,gap,adaptive=True)),len(bars))
+        logging.warning("Shadow %s: insufficient training data; %s eligible origins from %s candles",frame,sum(1 for _ in examples(bars,step,gap,adaptive=True,short_m15=True)),len(bars))
         return saved
-    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")=="ridge-adaptive-v4":
+    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")==model_version(step):
         return saved
     with connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(847199)")
         current=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if current and current[1].get("version")=="ridge-adaptive-v4" and current[1]["target_end"]>=model["target_end"]:
+        if current and current[1].get("version")==model_version(step) and current[1]["target_end"]>=model["target_end"]:
             return current
         if current:
             conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,current[0],Jsonb(current[1])))
@@ -48,7 +48,7 @@ def cycle(frame,step,saved):
     with connection() as conn:
         now=time.time()
         bars=fetch_bars(conn,"XAUUSD_l",frame,180)
-        gap=session_gap(conn) if saved and saved[1].get('version') in ('ridge-session-v3','ridge-adaptive-v4') else None
+        gap=session_gap(conn) if saved and saved[1].get('version') in ('ridge-session-v3','ridge-adaptive-v4','ridge-m15-v5') else None
         recent=[]
         for b in bars:
             if b["source"]!="ea_utc" or b["time"]+step>now:
@@ -57,8 +57,8 @@ def cycle(frame,step,saved):
             if recent and not adjacent(recent[-1]["time"],b["time"],step,gap):
                 recent=[]
             recent.append(b)
-        adaptive=bool(saved and saved[1].get("version")=="ridge-adaptive-v4")
-        minimum,warmup,_=feature_profile(step) if adaptive else (40,20,())
+        adaptive=bool(saved and saved[1].get("version") in ("ridge-adaptive-v4","ridge-m15-v5"))
+        minimum,warmup,_=feature_profile(step,saved[1].get('version')=='ridge-m15-v5') if adaptive else (40,20,())
         if saved and len(recent)>=minimum:
             created,model=saved
             # Keep original benchmark strict and unchanged wherever available.
