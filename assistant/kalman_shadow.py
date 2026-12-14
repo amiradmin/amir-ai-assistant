@@ -6,11 +6,14 @@ from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
 from assistant.kalman_learning import examples, extract_features, feature_profile
 
-def features(history,step,scheduled_gap=None,adaptive=False):
-    return extract_features(history,step,scheduled_gap,adaptive)
+def features(history,step,scheduled_gap=None,adaptive=False,short_m15=False):
+    return extract_features(history,step,scheduled_gap,adaptive,short_m15)
+
+def model_version(step):
+    return 'ridge-m15-v5' if step==900 else 'ridge-adaptive-v4'
 
 def train(bars,step,scheduled_gap=None):
-    data=list(examples(bars,step,scheduled_gap,adaptive=True))
+    data=list(examples(bars,step,scheduled_gap,adaptive=True,short_m15=True))
     if len(data)<500:
         return None
     origin=np.array([r[0] for r in data])
@@ -50,14 +53,14 @@ def train(bars,step,scheduled_gap=None):
             "baseline_mae":float(np.mean(np.abs(r-a)))})
     model=fitted(np.ones(len(data),dtype=bool),days)
     scaler,ridge=model.steps[0][1],model.steps[1][1]
-    return {"version":"ridge-adaptive-v4","samples":len(data),"target_end":int(target.max()),
+    return {"version":model_version(step),"samples":len(data),"target_end":int(target.max()),
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
             "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
-            "feature_minimum":feature_profile(step)[0],"warmup":feature_profile(step)[1],"feature_windows":list(feature_profile(step)[2]),"half_life_days":days,"historical":historical,"holdout_start":int(c2),
+            "feature_minimum":feature_profile(step,True)[0],"warmup":feature_profile(step,True)[1],"feature_windows":list(feature_profile(step,True)[2]),"half_life_days":days,"historical":historical,"holdout_start":int(c2),
             "historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
 def predict(model,history,step,scheduled_gap=None):
-    x=features(history,step,scheduled_gap,adaptive=model.get('version')=='ridge-adaptive-v4')
+    x=features(history,step,scheduled_gap,adaptive=model.get('version') in ('ridge-adaptive-v4','ridge-m15-v5'),short_m15=model.get('version')=='ridge-m15-v5')
     if x is None:
         return None
     y=np.asarray(model["coef"])@((x-model["mean"])/model["scale"])+model["intercept"]
