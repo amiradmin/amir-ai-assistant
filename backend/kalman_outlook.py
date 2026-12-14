@@ -143,6 +143,7 @@ def shadow_performance(request):
         return Response({"detail":"Invalid timeframe"},status=422)
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
+        monitor=conn.execute("SELECT checked_at,payload FROM kalman_learning_monitor WHERE frame=%s",(frame,)).fetchone()
         from assistant.kalman_learning import feature_profile
         from assistant.kalman_sessions import tail
         from .kalman_sessions import session_gap
@@ -196,7 +197,7 @@ def shadow_performance(request):
             ORDER BY horizon""",(frame,frame)).fetchall()
     return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
         {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end"),"feature_minimum":saved[1].get("feature_minimum"),"warmup":saved[1].get("warmup"),"feature_windows":saved[1].get("feature_windows")},
-        "readiness":readiness,"stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at"),row)) for row in latest]})
+        "learning_monitor":dict(monitor[1],checked_at=monitor[0]) if monitor else None,"readiness":readiness,"stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin","reference","model_created_at","issued_at"),row)) for row in latest]})
 
 def main():
     with connection() as conn:
