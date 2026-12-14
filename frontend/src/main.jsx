@@ -260,11 +260,38 @@ function paperPerformance(rows){
  const mean=net/n,sd=n>1?Math.sqrt(rows.reduce((s,t)=>s+(t.net-mean)**2,0)/(n-1)):null;
  return {n,net,win:100*wins/n,mean,pf:loss>0?gain/loss:null,drawdown,sd};
 }
+
+const SESSION_ZONES={Asia:'Asia/Tokyo',London:'Europe/London','New York':'America/New_York'};
+const SESSION_CLOCKS=Object.fromEntries(Object.entries(SESSION_ZONES).map(([name,zone])=>[name,new Intl.DateTimeFormat('en-GB',{timeZone:zone,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})]));
+function sessionClock(name,epoch){
+ const parts=Object.fromEntries(SESSION_CLOCKS[name].formatToParts(new Date(epoch*1000)).map(p=>[p.type,p.value]));
+ return {minute:Number(parts.hour)*60+Number(parts.minute),weekday:parts.weekday,label:parts.hour+':'+parts.minute};
+}
+function sessionContext(epoch){
+ if(!Number.isFinite(epoch)||epoch<=0)return {name:'Unknown',clocks:{}};
+ const clocks=Object.fromEntries(Object.keys(SESSION_ZONES).map(n=>[n,sessionClock(n,epoch)]));
+ const active=(n,start,end)=>!['Sat','Sun'].includes(clocks[n].weekday)&&clocks[n].minute>=start*60&&clocks[n].minute<end*60;
+ const asia=active('Asia',9,18),london=active('London',8,17),ny=active('New York',8,17);
+ const name=london&&ny?'London–New York overlap':asia&&london?'Asia–London overlap':ny?'New York':london?'London':asia?'Asia':active('New York',17,20)?'Late US / rollover watch':'Outside core sessions';
+ return {name,clocks};
+}
+function SessionIntelligence({frames}){
+ const [now,setNow]=useState(Date.now()/1000);
+ useEffect(()=>{const t=setInterval(()=>setNow(Date.now()/1000),15000);return()=>clearInterval(t)},[]);
+ const context=sessionContext(now);
+ const descriptions={'London–New York overlap':'Watch volatility and spread; do not assume momentum will continue.','Asia–London overlap':'Watch transitions in liquidity and range structure.','Asia':'Observe range development and verified price structure.','London':'Watch for range breaks and subsequent confirmation.','New York':'Watch continuation or reversal around USD releases.','Late US / rollover watch':'Check broker spreads and potential liquidity deterioration.','Outside core sessions':'Check broker availability and fresh data before interpreting signals.'};
+ return <SignalDisclosure title="Trading session intelligence" storageKey="decision/sessions" defaultOpen={true} summary={context.name}>
+ <h3>{context.name}</h3><p>{descriptions[context.name]}</p>
+ <dl>{Object.entries(context.clocks).map(([name,v])=><div key={name}><dt>{name} local time</dt><dd>{v.weekday} {v.label}</dd></div>)}<div><dt>M15 market regime</dt><dd>{frames[0]?.regime??'Unavailable'}</dd></div><div><dt>M15 ATR</dt><dd>{fmt(frames[0]?.atr)}</dd></div></dl>
+ <small>Analytical weekday windows: Tokyo 09–18, London 08–17, New York 08–17 in local time; late US 17–20. IANA time zones adjust for daylight saving. These are research labels, not broker trading hours or a holiday calendar. Session does not alter entry rules. See paper performance learning for outcomes grouped by entry session.</small>
+ </SignalDisclosure>;
+}
+
 function PerformanceLearning({journal}){
  const [days,setDays]=useState('30'),[group,setGroup]=useState('regimeStrategy');
  const now=Date.now()/1000;
  const closed=journal.filter(t=>t.status==='CLOSED'&&Number.isFinite(t.net)&&Number.isFinite(t.closedAt)&&t.closedAt<=now&&t.closedAt>=now-Number(days)*86400).sort((a,b)=>a.closedAt-b.closedAt);
- const key=t=>group==='regimeStrategy'?(t.regime||'Unknown')+' / '+(t.strategy||'Unknown'):group==='providers'?String(t.providers??'Unknown')+' agreeing providers':String(t[group]??'Unknown');
+ const key=t=>group==='session'?sessionContext(t.openedAt).name:group==='sessionStrategy'?sessionContext(t.openedAt).name+' / '+(t.strategy||'Unknown'):group==='regimeStrategy'?(t.regime||'Unknown')+' / '+(t.strategy||'Unknown'):group==='providers'?String(t.providers??'Unknown')+' agreeing providers':String(t[group]??'Unknown');
  const groups=new Map();
  for(const t of closed){const k=key(t);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
  const summary=paperPerformance(closed),recent=paperPerformance(closed.slice(-30)),prior=paperPerformance(closed.slice(-60,-30));
@@ -272,14 +299,14 @@ function PerformanceLearning({journal}){
  return <SignalDisclosure title="Continuous performance learning · paper evidence" storageKey="decision/learning" defaultOpen={false} summary={closed.length+' completed observations'}>
  <p>Observe which recorded conditions are associated with stronger or weaker simulated outcomes. No automatic changes to signal weights, strategy selection or live execution.</p>
  <div className="manual-inputs"><label>Lookback <select value={days} onChange={e=>setDays(e.target.value)}>{['7','30','90'].map(v=><option key={v} value={v}>{v} days</option>)}</select></label>
- <label>Group by <select value={group} onChange={e=>setGroup(e.target.value)}><option value="regimeStrategy">Regime and strategy</option><option value="regime">Market regime</option><option value="strategy">Strategy</option><option value="direction">Direction</option><option value="providers">Provider agreement count</option></select></label></div>
+ <label>Group by <select value={group} onChange={e=>setGroup(e.target.value)}><option value="regimeStrategy">Regime and strategy</option><option value="regime">Market regime</option><option value="strategy">Strategy</option><option value="direction">Direction</option><option value="providers">Provider agreement count</option><option value="session">Entry session</option><option value="sessionStrategy">Entry session and strategy</option></select></label></div>
  {!closed.length?<p role="status">No completed paper trades in this period. Enable paper trading to collect prospective observations.</p>:<>
  <dl>{[['Completed trades',summary.n],['Net USD',fmt(summary.net)],['Win rate',fmt(summary.win)+'%'],['Expectancy / trade',fmt(summary.mean)],['Closed-trade drawdown',fmt(summary.drawdown)]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
  <table><thead><tr>{['Group','Samples','Net USD','Win %','Expectancy','Profit factor','Evidence'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{results.map(v=><tr key={v.name}><td>{v.name}</td><td>{v.n}</td><td>{fmt(v.net)}</td><td>{fmt(v.win)}</td><td>{fmt(v.mean)}</td><td>{fmt(v.pf)}</td><td>{v.n<30?'Insufficient samples':v.mean<0?'Negative observed expectancy':v.mean>0?'Positive observed expectancy':'Flat observed expectancy'}</td></tr>)}</tbody></table>
  <h4>Recent versus preceding performance</h4>
  {recent.n===30&&prior.n===30?<p>Last 30 trades: {fmt(recent.mean)} USD/trade · previous 30: {fmt(prior.mean)} USD/trade · change {fmt(recent.mean-prior.mean)} USD/trade.</p>:<p>Requires 60 completed trades in the selected lookback ({closed.length}/60).</p>}
  </>}
- <small>Descriptive research only. Minimum 30 observations per group is an experimental reporting threshold, not statistical proof. Group labels reflect context recorded at signal time; provider agreement count is not individual model attribution. Paper outcomes use fixed one-ounce sizing and assumed costs. Missing or cancelled trades are excluded. Results are browser-local and may be affected by monitoring gaps and selection bias.</small>
+ <small>Descriptive research only. Minimum 30 observations per group is an experimental reporting threshold, not statistical proof. Session labels derive from recorded simulated entry timestamps; other group labels reflect context recorded at signal time; provider agreement count is not individual model attribution. Paper outcomes use fixed one-ounce sizing and assumed costs. Missing or cancelled trades are excluded. Results are browser-local and may be affected by monitoring gaps and selection bias.</small>
  </SignalDisclosure>;
 }
 
@@ -527,6 +554,7 @@ function SignalDecision({monitors,calendar}) {
  {v.samples<30&&<small>Exploratory: fewer than 30 held-out windows.</small>}</>}</div>)}
  <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
+ <SessionIntelligence frames={frames}/>
  <RiskIntelligence frames={frames} newsHold={newsHold} action={action} candidate={candidate}/>
  <DecisionAlerts action={action} rows={rows} frames={frames} newsHold={newsHold}/>
  <PaperJournal action={action} candidate={candidate} eligible={eligible} frames={frames} strategy={strategy}/>
