@@ -330,6 +330,8 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
  const [showBands,setShowBands]=useState(()=>{try{return localStorage.getItem('kalman-show-bands')!=='0'}catch{return true}});
+ const [bandType,setBandType]=useState(()=>{try{return localStorage.getItem('kalman-band-type')==='adaptive'?'adaptive':'static'}catch{return 'static'}});
+ const selectBandType=v=>{setBandType(v);try{localStorage.setItem('kalman-band-type',v)}catch{}};
  const toggleBands=()=>setShowBands(v=>{try{localStorage.setItem('kalman-show-bands',v?'0':'1')}catch{}return !v});
  const selectMode=m=>{setMode(m);try{localStorage.setItem('kalman-chart-model',m)}catch{}};
  const server=useKalmanServerStats(timeframe);
@@ -354,9 +356,10 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
 
  const uncertainty=shadow.result?.uncertainty;
- const bandReady=showRidge&&rows.every(r=>Number.isFinite(r.lower_bound)&&Number.isFinite(r.upper_bound)&&r.lower_bound>0&&r.lower_bound<=r.predicted&&r.predicted<=r.upper_bound);
+ const lowerKey=bandType==='adaptive'?'adaptive_lower_bound':'lower_bound',upperKey=bandType==='adaptive'?'adaptive_upper_bound':'upper_bound';
+ const bandReady=showRidge&&rows.every(r=>Number.isFinite(r[lowerKey])&&Number.isFinite(r[upperKey])&&r[lowerKey]>0&&r[lowerKey]<=r.predicted&&r.predicted<=r[upperKey]);
  const bandVisible=showBands&&bandReady;
- const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r.lower_bound,r.upper_bound]):[])];
+ const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r[lowerKey],r[upperKey]]):[])];
  const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
  const pad=Math.max((hi-lo)*.12,hi*.00005,.01);
  const y=p=>22+(hi+pad-p)/(hi-lo+2*pad)*142;
@@ -375,12 +378,12 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    <div className="metric"><small>+5 historical holdout · paired Kalman</small><strong>{pct(shadow.result?.historical?.[4]?.original_accuracy)}</strong><small>{shadow.result?.historical?.[4]?.n??0} retrospective samples</small></div>
    <div className="metric"><small>+5 historical holdout · Ridge challenger</small><strong>{pct(shadow.result?.historical?.[4]?.ridge_accuracy)}</strong><small>{shadow.result?.historical?.[4]?.n??0} retrospective samples</small></div>
   </div>
-  {mode!=='original'&&<div style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center',margin:'8px 0'}}><label><input type="checkbox" checked={showBands} onChange={toggleBands}/> Show experimental 80% Ridge intervals</label><small>{bandReady?'Recorded with forecast':'Waiting for current forecast with interval bounds'}</small></div>}
+  {mode!=='original'&&<div style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'center',margin:'8px 0'}}><label><input type="checkbox" checked={showBands} onChange={toggleBands}/> Show experimental 80% Ridge intervals</label><label>Interval method <select value={bandType} onChange={e=>selectBandType(e.target.value)}><option value="static">Static</option><option value="adaptive">Volatility-aware V2</option></select></label><small>{bandReady?'Recorded with forecast':'Waiting for current forecast with interval bounds'}</small></div>}
   {history.length>0?<svg viewBox="0 0 510 210" width="100%" role="img" aria-label="Past closed prices and five projected candle bodies">
    {[0,1,2].map(i=>{const p=hi+pad-(hi-lo+2*pad)*i/2;return <g key={i}><line x1="12" x2="430" y1={y(p)} y2={y(p)} stroke="#354154" strokeDasharray="3 5"/><text x="443" y={y(p)+4} fill="#8996a9" fontSize="11">{fmt(p)}</text></g>})}
    <polyline points={history.map((b,i)=>x(i)+','+y(b.close)).join(' ')} fill="none" stroke="#76a5ef" strokeWidth="2.4" strokeLinejoin="round"/>
    <line x1={split} x2={split} y1="8" y2="177" stroke="#8996a9" strokeDasharray="5 5"/>
-   {bandVisible&&<polygon points={[[split,y(last.close)],...rows.map((r,i)=>[split+(i+1)*dx,y(r.upper_bound)]),...rows.map((r,i)=>[split+(i+1)*dx,y(r.lower_bound)]).reverse()].map(p=>p.join(',')).join(' ')} fill="#20c997" fillOpacity=".15" stroke="#20c997" strokeOpacity=".5" strokeWidth=".7"><title>Experimental 80% historical-error intervals for individual closes</title></polygon>}
+   {bandVisible&&<polygon points={[[split,y(last.close)],...rows.map((r,i)=>[split+(i+1)*dx,y(r[upperKey])]),...rows.map((r,i)=>[split+(i+1)*dx,y(r[lowerKey])]).reverse()].map(p=>p.join(',')).join(' ')} fill="#20c997" fillOpacity=".15" stroke="#20c997" strokeOpacity=".5" strokeWidth=".7"><title>Experimental 80% selected-method intervals for individual closes</title></polygon>}
    {showOriginal&&<>
     <line x1={split} x2={split+dx*5} y1={y(projected[0])} y2={y(projected[5])} stroke={color} strokeWidth="1.5" strokeDasharray="5 4"/>
     {projected.slice(1).map((p,i)=><g key={i}><title>Forecast candle {i+1} · close {fmt(p)}</title><rect x={split+(i+.5)*dx-6} y={Math.min(y(projected[i]),y(p))} width={mode==='compare'?6:12} height={Math.max(2,Math.abs(y(projected[i])-y(p)))} fill={color} fillOpacity=".42" stroke={color}/></g>)}
@@ -398,7 +401,8 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {mode!=='optimized'&&!usable&&<p>Original forecast unavailable · {frame.status}</p>}
   {mode!=='original'&&!ridgeReady&&<p>Optimized forecast unavailable · {ridgeStatus}</p>}
   {mode!=='original'&&<details style={{marginTop:14}}><summary>Ridge uncertainty · historical and live coverage</summary>
-   {uncertainty?<><p>Nominal 80% per horizon · {uncertainty.calibration_n} calibration windows · {uncertainty.test_n} chronological test windows. Coverage was tested using a separate fixed-weight model; applying its error radius to the refitted Ridge is experimental.</p><div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Current lower','Current upper','Historical test coverage','Live coverage (all versions)','Live samples'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Array.from({length:5},(_,i)=>{const live=shadow.result?.live_interval_coverage?.find(v=>v.horizon===i+1);return <tr key={i}><td>+{i+1}</td><td>{bandReady?fmt(rows[i].lower_bound):'—'}</td><td>{bandReady?fmt(rows[i].upper_bound):'—'}</td><td>{pct(100*uncertainty.holdout_coverage[i])}</td><td>{live?pct(100*live.coverage):'—'}</td><td>{live?.n??0}</td></tr>})}</tbody></table></div></>:<p>Interval research unavailable until sufficient training and calibration data exists.</p>}
+   {uncertainty?<><p>Nominal 80% per horizon · {uncertainty.calibration_n} calibration windows · {uncertainty.test_n} chronological test windows. Coverage was tested using a separate fixed-weight model; applying its error radius to the refitted Ridge is experimental.</p><div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Selected lower','Selected upper','Static historical coverage','Live coverage (all versions)','Live samples'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Array.from({length:5},(_,i)=>{const live=shadow.result?.live_interval_coverage?.find(v=>v.horizon===i+1);return <tr key={i}><td>+{i+1}</td><td>{bandReady?fmt(rows[i][lowerKey]):'—'}</td><td>{bandReady?fmt(rows[i][upperKey]):'—'}</td><td>{pct(100*uncertainty.holdout_coverage[i])}</td><td>{live?pct(100*live.coverage):'—'}</td><td>{live?.n??0}</td></tr>})}</tbody></table></div></>:<p>Interval research unavailable until sufficient training and calibration data exists.</p>}
+   {uncertainty?.volatility_holdout_coverage&&<><h3>Static vs volatility-aware · matched comparison</h3><p>Volatility scale uses the last {uncertainty.volatility_window} returns at forecast origin. Both methods use the same calibration and holdout predictions.</p><div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Static test coverage','Adaptive test coverage','Static test width','Adaptive test width','Paired live samples','Static live coverage','Adaptive live coverage','Static live width','Adaptive live width'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Array.from({length:5},(_,i)=>{const v=shadow.result?.paired_interval_coverage?.find(r=>r.horizon===i+1);return <tr key={i}><td>+{i+1}</td><td>{pct(100*uncertainty.holdout_coverage[i])}</td><td>{pct(100*uncertainty.volatility_holdout_coverage[i])}</td><td>{fmt(uncertainty.static_mean_width[i])}</td><td>{fmt(uncertainty.volatility_mean_width[i])}</td><td>{v?.n??0}</td><td>{v?pct(100*v.static_coverage):'—'}</td><td>{v?pct(100*v.adaptive_coverage):'—'}</td><td>{fmt(v?.static_mean_width)}</td><td>{fmt(v?.adaptive_mean_width)}</td></tr>})}</tbody></table></div></>}
    <small>These are marginal closing-price intervals, not a simultaneous five-candle confidence region, intrabar high/low forecast, or guaranteed trading range. Live coverage uses only bounds recorded before outcomes.</small>
   </details>}
   <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
