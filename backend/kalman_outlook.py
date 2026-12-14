@@ -83,6 +83,26 @@ def performance(request):
             stats.append(metrics(rows))
     return Response({"timeframe":frame,"stats":stats,"source":"server_recorded_v1"})
 
+@api_view(["GET"])
+def backtest(request):
+    from assistant.kalman_backtest import replay, summarize
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    step=INTERVALS[frame]
+    # Bounded on-demand research; source changes and missing bars reset the replay.
+    with connection() as conn:
+        raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
+            FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
+            AND time <= clock_timestamp()-(%s * interval '1 second')
+            ORDER BY time DESC LIMIT 3000""",(frame,step)).fetchall()
+    bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
+    rows=replay(bars,step)
+    return Response({"timeframe":frame,"source":"historical_replay","bars":len(bars),
+        "first":utc(bars[0]["time"]).isoformat() if bars else None,
+        "last":utc(bars[-1]["time"]).isoformat() if bars else None,
+        "stats":[summarize(r,step) for r in rows]})
+
 def main():
     with connection() as conn:
         conn.execute(SCHEMA)
