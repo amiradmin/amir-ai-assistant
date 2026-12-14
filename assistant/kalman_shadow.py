@@ -39,6 +39,26 @@ def train(bars,step,scheduled_gap=None):
         p=prices(fitted(initial,days),validation)
         candidates.append((float(np.mean(np.abs(p-actual[validation]))),days))
     _,days=min(candidates)
+    # Separate chronological calibration and test: the calibration model is
+    # fitted only before the calibration boundary, not on its residuals.
+    ccal=origin[int(len(data)*.65)]
+    ctest=origin[int(len(data)*.82)]
+    interval_fit=(origin<ccal)&(target<=ccal)
+    calibration=(origin>=ccal)&(origin<ctest)&(target<=ctest)
+    interval_test=origin>=ctest
+    # Fixed uniform weighting for interval experiment avoids tuning on calibration.
+    uncertainty=None
+    if min(interval_fit.sum(),calibration.sum(),interval_test.sum())>=50:
+        interval_model=fitted(interval_fit,0)
+        cal_prediction=prices(interval_model,calibration)
+        errors=np.abs(np.log(actual[calibration]/cal_prediction))
+        rank=min(len(errors)-1,int(np.ceil((len(errors)+1)*.8))-1)
+        radius=np.sort(errors,axis=0)[rank]
+        test_prediction=prices(interval_model,interval_test)
+        coverage=np.mean(np.abs(np.log(actual[interval_test]/test_prediction))<=radius,axis=0)
+        uncertainty={"nominal":0.8,"method":"historical absolute log error; exploratory transfer to refitted model",
+                     "radius":radius.tolist(),"calibration_n":int(calibration.sum()),"test_n":int(interval_test.sum()),
+                     "holdout_coverage":coverage.tolist(),"holdout_start":int(ctest)}
     prediction=prices(fitted(fit,days),test)
     truth=actual[test]
     reference=ref[test,None]
@@ -57,7 +77,7 @@ def train(bars,step,scheduled_gap=None):
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
             "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
             "feature_minimum":feature_profile(step,True)[0],"warmup":feature_profile(step,True)[1],"feature_windows":list(feature_profile(step,True)[2]),"half_life_days":days,"historical":historical,"holdout_start":int(c2),
-            "historical_note":"Retrospective holdout before full-data refit; not live performance"}
+            "uncertainty":uncertainty,"historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
 def predict(model,history,step,scheduled_gap=None):
     x=features(history,step,scheduled_gap,adaptive=model.get('version') in ('ridge-adaptive-v4','ridge-m15-v5'),short_m15=model.get('version')=='ridge-m15-v5')
