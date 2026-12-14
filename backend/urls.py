@@ -89,3 +89,6 @@ urlpatterns += [path("kalman-shadow", shadow_performance)]
 
 from .kalman_review import review as kalman_review
 urlpatterns += [path("kalman-review", kalman_review)]
+
+from .kalman_adaptive import research as kalman_adaptive
+urlpatterns += [path("kalman-adaptive",kalman_adaptive)]
