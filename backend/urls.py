@@ -121,3 +121,6 @@ urlpatterns += [path("kalman-ensemble",ensemble_research)]
 
 from .kalman_directional import feature_selection
 urlpatterns += [path("kalman-feature-selection",feature_selection)]
+
+from .directional_shadow import performance as directional_shadow_performance
+urlpatterns += [path("directional-shadow",directional_shadow_performance)]
