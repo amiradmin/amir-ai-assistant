@@ -182,6 +182,29 @@ function KalmanOptimizer({timeframe}){
  </details>;
 }
 
+function KalmanHistoricalLearning({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function run(){
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-learning?timeframe='+timeframe,{cache:'no-store',signal:AbortSignal.timeout(120000)});
+   if(!response.ok)throw Error('Historical learning API unavailable ('+response.status+')');
+   const data=await response.json();if(data.timeframe!==timeframe)throw Error('Invalid response');setResult(data);
+  }catch(e){setError(e.message||'Historical learning failed')}finally{setBusy(false)}
+ }
+ const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Historical Kalman learning · {timeframe}</summary>
+  <div className="heading"><p>Train research models on up to 20,000 stored closed candles. Live model unchanged.</p><button type="button" disabled={busy} onClick={run}>{busy?'Evaluating…':'Train and evaluate'}</button></div>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<p>{result.status} · {result.bars} candles · {result.samples} eligible origins</p>}
+  {result?.stats&&<>
+   <p>{result.first} to {result.last} · Train {result.train_n} / Validation {result.validation_n} / Holdout {result.test_n}</p>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Samples','Ridge MAE','Last-price MAE','Direction accuracy','Rise classifier accuracy','Brier','Prior Brier'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.stats.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{v.n}</td><td className={v.beats_baseline?'green':''}>{fmt(v.mae)}</td><td>{fmt(v.baseline_mae)}</td><td>{pct(v.accuracy)}</td><td>{pct(v.probability?.accuracy)}</td><td>{Number.isFinite(v.probability?.brier)?v.probability.brier.toFixed(4):'—'}</td><td>{Number.isFinite(v.probability?.baseline_brier)?v.probability.baseline_brier.toFixed(4):'—'}</td></tr>)}</tbody></table></div>
+   <small>Chronological 60/20/20 split with boundary purge. Ridge estimates future returns; logistic regression estimates rise versus non-rise. Lower price error and Brier score are better. Retrospective research only, no live promotion.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const server=useKalmanServerStats(timeframe);
@@ -229,6 +252,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   </details>
   <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
   <KalmanOptimizer key={"optimizer-"+timeframe} timeframe={timeframe}/>
+  <KalmanHistoricalLearning key={"learning-"+timeframe} timeframe={timeframe}/>
   <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {server?'Forecasts are recorded by the backend for all timeframes.':'Server performance unavailable; check worker and API.'} Historical replay is separate from live statistics. Calibrated uncertainty bands are not implemented yet.</small>
  </section>;
 }
