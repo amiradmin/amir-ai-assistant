@@ -12,12 +12,13 @@ from .kalman_outlook_schema import SCHEMA
 def utc(t):
     return datetime.fromtimestamp(t, timezone.utc)
 
-def projection(bars, frame, now):
+def projection(bars, frame, now, scheduled_gap=None):
+    from assistant.kalman_sessions import adjacent
     step = INTERVALS[frame]
     recent = bars[-20:]
     if len(recent) != 20 or any(b.get("source") != "ea_utc" or not isfinite(b["close"]) or b["close"] <= 0 for b in recent):
         return None
-    if any(b["time"]-a["time"] != step for a,b in zip(recent,recent[1:])):
+    if any(not adjacent(a["time"],b["time"],step,scheduled_gap) for a,b in zip(recent,recent[1:])):
         return None
     last = recent[-1]
     origin = last["time"]+step
