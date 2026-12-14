@@ -54,7 +54,7 @@ def evaluate(bars,step,cost_bps=2.0):
                      10000*(np.array([b["close"] for b in future])/ref-1)))
     return evaluate_samples(data,cost_bps)
 
-def evaluate_samples(data,cost_bps=2.0,split=None):
+def evaluate_samples(data,cost_bps=2.0,split=None,observer=None):
     n=len(data)
     if n<1000:
         return {"status":"INSUFFICIENT_DATA","samples":n,"minimum":1000}
@@ -105,6 +105,8 @@ def evaluate_samples(data,cost_bps=2.0,split=None):
                     threshold=t
         raw,p=probability(test)
         actions=decisions(p,threshold) if threshold is not None else np.zeros(len(p),dtype=int)
+        if observer is not None:
+            observer(h+1,origin[test],p,base,actions,ret[test,h])
         stats.append({"horizon":h+1,"status":"RESEARCH_ONLY","model":name,"threshold":threshold,
                       "validation_brier":val_brier,"validation_baseline_brier":baseline_val_brier,
                       "validation_net_bps_per_origin":best,
