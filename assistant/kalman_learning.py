@@ -5,15 +5,17 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
 
-def feature_profile(step):
+def feature_profile(step, short_m15=False):
+    if step==900 and short_m15:
+        return 24,20,(3,5,10,20)
     if step==3600:
         return 16,12,(3,5,10,15)
     if step==14400:
         return 12,8,(2,3,6,10)
     return 40,20,(5,10,20,30)
 
-def extract_features(history,step,scheduled_gap=None,adaptive=False):
-    minimum,warmup,windows=feature_profile(step) if adaptive else (40,20,(5,10,20,30))
+def extract_features(history,step,scheduled_gap=None,adaptive=False,short_m15=False):
+    minimum,warmup,windows=feature_profile(step,short_m15) if adaptive else (40,20,(5,10,20,30))
     if len(history)<minimum:
         return None
     history=history[-180:]
@@ -30,7 +32,7 @@ def extract_features(history,step,scheduled_gap=None,adaptive=False):
 
 def examples(bars, step, scheduled_gap=None, adaptive=False):
     from assistant.kalman_sessions import adjacent
-    minimum=feature_profile(step)[0] if adaptive else 40
+    minimum=feature_profile(step,short_m15)[0] if adaptive else 40
     segment=[]
     for b in bars:
         if b.get("source") not in ("ea_utc","historical_csv") or not np.isfinite(b["close"]) or b["close"]<=0:
@@ -45,7 +47,7 @@ def examples(bars, step, scheduled_gap=None, adaptive=False):
         if any(segment[i+h]["time"]!=segment[i]["time"]+h*step for h in range(1,6)):
             continue
         history=segment[max(0,i-179):i+1]
-        x=extract_features(history,step,scheduled_gap,adaptive)
+        x=extract_features(history,step,scheduled_gap,adaptive,short_m15)
         if x is None:
             continue
         actual=np.array([v["close"] for v in segment[i+1:i+6]])
