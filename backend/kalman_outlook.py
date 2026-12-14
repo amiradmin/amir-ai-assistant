@@ -12,11 +12,11 @@ from .kalman_outlook_schema import SCHEMA
 def utc(t):
     return datetime.fromtimestamp(t, timezone.utc)
 
-def projection(bars, frame, now, scheduled_gap=None):
+def projection(bars, frame, now, scheduled_gap=None, minimum=20):
     from assistant.kalman_sessions import adjacent
     step = INTERVALS[frame]
-    recent = bars[-20:]
-    if len(recent) != 20 or any(b.get("source") != "ea_utc" or not isfinite(b["close"]) or b["close"] <= 0 for b in recent):
+    recent = bars[-minimum:]
+    if len(recent) != minimum or any(b.get("source") != "ea_utc" or not isfinite(b["close"]) or b["close"] <= 0 for b in recent):
         return None
     if any(not adjacent(a["time"],b["time"],step,scheduled_gap) for a,b in zip(recent,recent[1:])):
         return None
@@ -167,7 +167,7 @@ def shadow_performance(request):
             WHERE frame=%s AND origin=(SELECT max(origin) FROM kalman_shadow_v1 WHERE frame=%s)
             ORDER BY horizon""",(frame,frame)).fetchall()
     return Response({"timeframe":frame,"mode":"SHADOW_ONLY","model":None if not saved else
-        {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end")},
+        {"created_at":saved[0],"version":saved[1]["version"],"samples":saved[1]["samples"],"alpha":saved[1]["alpha"],"half_life_days":saved[1].get("half_life_days"),"target_end":saved[1].get("target_end"),"feature_minimum":saved[1].get("feature_minimum"),"warmup":saved[1].get("warmup"),"feature_windows":saved[1].get("feature_windows")},
         "stats":stats,"current_version_stats":current_stats,"historical":saved[1].get("historical",[]) if saved else [],"holdout_start":saved[1].get("holdout_start") if saved else None,"latest":[dict(zip(("horizon","predicted","original","target","origin"),row)) for row in latest]})
 
 def main():
