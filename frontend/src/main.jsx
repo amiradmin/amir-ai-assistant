@@ -132,6 +132,30 @@ function useKalmanServerStats(tf){
  },[tf]);
  return result?.tf===tf?result.data:null;
 }
+function KalmanHistoricalReplay({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
+ async function run(){
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-backtest?timeframe='+timeframe,{cache:'no-store',signal:AbortSignal.timeout(60000)});
+   if(!response.ok)throw Error('Historical replay API unavailable ('+response.status+')');
+   const data=await response.json();
+   if(data.timeframe!==timeframe||!Array.isArray(data.stats))throw Error('Invalid replay response');
+   setResult(data);
+  }catch(e){setError(e.message||'Historical replay failed')}finally{setBusy(false)}
+ }
+ return <details style={{marginTop:14}}><summary>Historical Kalman backtest · {timeframe}</summary>
+  <div className="heading"><p>Replay up to 3,000 stored closed candles. Separate from live forecasts.</p><button type="button" disabled={busy} onClick={run}>{busy?'Running…':'Run historical backtest'}</button></div>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<>
+   <p>{result.bars} candles · {result.first??'—'} to {result.last??'—'}</p>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Samples','Direction accuracy','Up accuracy','Down accuracy','Kalman MAE ($)','Baseline MAE ($)','Mean price error','Holdout Brier','50% Brier','Scored holdout'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{v.n}</td><td>{pct(v.accuracy)}</td><td>{pct(v.directions?.['1']?.accuracy)}</td><td>{pct(v.directions?.['-1']?.accuracy)}</td><td>{fmt(v.mae)}</td><td>{fmt(v.baseline_mae)}</td><td>{pct(v.mape)}</td><td>{Number.isFinite(v.calibration?.brier)?v.calibration.brier.toFixed(3):'—'}</td><td>{fmt(v.calibration?.baseline_brier)}</td><td>{v.calibration?.scored_n??0}</td></tr>)}</tbody></table></div>
+   <small>Lower MAE and Brier scores are better. Price baseline is the last observed close. Probability validation uses a chronological 60/40 split, excludes unresolved training targets, and requires 30 training samples per direction. Historical replay includes historical CSV or verified UTC segments; it is not live performance or net trading profit.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const server=useKalmanServerStats(timeframe);
@@ -177,7 +201,8 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
   </details>
-  <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {server?'Forecasts are recorded by the backend for all timeframes.':'Server performance unavailable; check worker and API.'} Historical backtest and calibrated uncertainty bands are not implemented yet.</small>
+  <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
+  <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {server?'Forecasts are recorded by the backend for all timeframes.':'Server performance unavailable; check worker and API.'} Historical replay is separate from live statistics. Calibrated uncertainty bands are not implemented yet.</small>
  </section>;
 }
 const DECISION_FRAMES={M15:900,H1:3600,H4:14400};
