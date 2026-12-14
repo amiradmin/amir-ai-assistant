@@ -38,3 +38,19 @@ def research(request):
             ORDER BY time DESC LIMIT 3000""",(frame,step)).fetchall()
     bars=[dict(zip(("time","close","source"),row)) for row in reversed(raw)]
     return Response(dict(evaluate(bars,step),timeframe=frame,bars=len(bars)))
+
+
+@api_view(["GET"])
+def specialists(request):
+    from assistant.kalman_regime_ridge import evaluate as evaluate_specialists
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    step=INTERVALS[frame]
+    with connection() as conn:
+        raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
+            FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
+            AND time<=clock_timestamp()-(%s*interval '1 second')
+            ORDER BY time DESC LIMIT 20000""",(frame,step)).fetchall()
+    bars=[dict(zip(("time","close","source"),row)) for row in reversed(raw)]
+    return Response(dict(evaluate_specialists(bars,step),timeframe=frame,bars=len(bars)))
