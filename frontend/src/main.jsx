@@ -117,6 +117,32 @@ function kalmanFrameSummary(bars,tf,now){
  const trend=status!=='Ready'?'Unavailable':score>=1?'Bullish':score<=-1?'Bearish':'Flat';
  return {tf,status,trend,score,k,last};
 }
+function KalmanForecastChart({bars,timeframe}){
+ const [horizon,setHorizon]=useState(5);
+ const frame=kalmanFrameSummary(bars,timeframe,Date.now()/1000),step=KALMAN_FRAMES[timeframe];
+ const k=frame.k,last=frame.last;
+ const valid=frame.status==='Ready'&&k.filtered_price>0&&Number.isFinite(last.close)&&last.close>0;
+ const projected=valid?Array.from({length:horizon+1},(_,i)=>k.filtered_price*(1+i*k.slope_bps_per_bar/10000)):[];
+ const usable=valid&&projected.every(p=>Number.isFinite(p)&&p>0);
+ const candles=usable?Array.from({length:horizon},(_,i)=>({time:last.time+(i+1)*step,open:projected[i],close:projected[i+1]})):[];
+ const low=usable?Math.min(...projected):0,high=usable?Math.max(...projected):0;
+ const pad=Math.max((high-low)*.15,usable?k.filtered_price*.00005:1);
+ const y=p=>20+(high+pad-p)/(high-low+2*pad)*190;
+ const dx=680/horizon;
+ return <>
+  <div className="heading"><div><h3>Future candles only</h3><p>Kalman slope projection · {timeframe} · no historical candles</p></div><div className="tabs" aria-label="Forecast candle count">{[1,3,5,10].map(n=><button type="button" key={n} className={horizon===n?'active':''} aria-pressed={horizon===n} onClick={()=>setHorizon(n)}>{n}</button>)}</div></div>
+  {!usable?<div className="empty">Forecast unavailable · {valid?'Invalid projection':frame.status}</div>:<>
+   <svg viewBox="0 0 780 270" width="100%" role="img" aria-label={horizon+' projected candle bodies, not observed market candles'}>
+    {Array.from({length:5},(_,i)=>{const p=high+pad-(high-low+2*pad)*i/4;return <g key={i}><line x1="0" x2="680" y1={y(p)} y2={y(p)} stroke="#26303e"/><text x="690" y={y(p)+4} fill="#8996a9" fontSize="12">{fmt(p)}</text></g>})}
+    {candles.map((c,i)=>{const x=(i+.5)*dx,color=c.close>c.open?'#20c997':c.close<c.open?'#f05268':'#8996a9';return <g key={c.time}><title>{new Date(c.time*1000).toISOString()} · projected open {fmt(c.open)} · projected close {fmt(c.close)}</title><rect x={x-Math.min(24,dx*.26)} y={Math.min(y(c.open),y(c.close))} width={Math.min(48,dx*.52)} height={Math.max(1,Math.abs(y(c.open)-y(c.close)))} fill={color} fillOpacity=".42" stroke={color} strokeWidth="1.5" strokeDasharray="4 2"/><text x={x} y="233" textAnchor="middle" fill="#8996a9" fontSize="11">+{i+1}</text><text x={x} y="249" textAnchor="middle" fill="#8996a9" fontSize="10">{new Date(c.time*1000).toISOString().slice(11,16)}</text></g>})}
+   </svg>
+   <div className="cards"><div className="metric"><small>Last observed close</small><strong>{fmt(last.close)}</strong></div><div className="metric"><small>Forecast close +{horizon}</small><strong>{fmt(projected.at(-1))}</strong></div><div className="metric"><small>Forecast horizon</small><strong>{horizon*step/60} min</strong></div></div>
+   <small>Origin: {new Date((last.time+step)*1000).toISOString()} · Target times are nominal candle opens in UTC; trading breaks are not modeled.</small>
+  </>}
+  <p><small>Research only. Constant slope extrapolation from the filtered price; projected opens are previous projected closes, not independently predicted OHLC. No high/low wicks or calibrated confidence intervals. Uncertainty increases with horizon; no validated trading edge.</small></p>
+ </>;
+}
+
 function KalmanMultiFrame({tf,onSelect}){
  const [snapshot,setSnapshot]=useState(null);
  useEffect(()=>{
@@ -732,9 +758,9 @@ function App(){
  <KalmanMultiFrame tf={tf} onSelect={setTf}/>
  <section className="panel"><div className="heading"><div><h2>Kalman trend intelligence</h2><p>XAUUSD · Closed-candle research · Manual decision support</p></div><span className="pill">{tf}</span></div><div className="cards">{[['Trend',last?.kalman?.ready?last.kalman.trend:'—'],['Last close',fmt(last?.close)],['Filtered price',last?.kalman?.ready?fmt(last.kalman.filtered_price):'—']].map(([label,value])=><div className="metric" key={label}><small>{label}</small><strong>{value}</strong></div>)}</div><small>Research only. No validated position-entry strategy or broker execution.</small></section>
  <section className="panel" id="kalman-chart" style={{scrollMarginTop: "100px"}}>
-  <SignalDisclosure title="Kalman Filter · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-section" anchor="kalman-chart" defaultOpen={true}>
-  <div className="heading"><div><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
-  <Chart bars={bars} setupData={null} timeframe={tf}/>
+  <SignalDisclosure title="Kalman Forecast · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-forecast-section" anchor="kalman-chart" defaultOpen={true}>
+  <div className="heading"><div><p>Future price projection · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
+  <KalmanForecastChart bars={bars} timeframe={tf} key={tf}/>
   <small>{status} · {last?new Date(last.time*1000).toISOString():'No market data'} · UTC</small>
   </SignalDisclosure>
  </section>
