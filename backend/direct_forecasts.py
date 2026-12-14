@@ -9,6 +9,7 @@ from assistant.timescale_store import connection, fetch_bars
 from assistant.gemini.evidence import technical_evidence, litefinance_session_gap
 from assistant.gemini.forecast import recent_features, HORIZONS
 from . import recovery
+from assistant.replay_risk import atr_exit
 
 PROVIDERS = ("gemini", "groq", "cloudflare")
 ALL_MODELS = (*PROVIDERS, "ridge", "lightgbm", "xgboost", "lstm", "gru", "arima", "kalman", "ensemble")
@@ -99,12 +100,14 @@ def metrics(rows):
             "direction_accuracy":100*sum((r[0]>r[2])-(r[0]<r[2]) == (r[1]>r[2])-(r[1]<r[2]) for r in rows)/n,
             "range_coverage":100*sum(r[3]<=r[1]<=r[4] for r in rows)/n}
 
-def trading_replay(rows, cost=0.50):
+def trading_replay(rows, cost=0.50, managed=False):
     """Fixed one-ounce forecast-direction replay, no overlapping positions."""
     pnl = []
     skipped = 0
     last_exit = None
-    for predicted, actual, reference, issued, target, entry_time, entry in rows:
+    exits = {}
+    for row in rows:
+        predicted, actual, reference, issued, target, entry_time, entry = row[:7]
         if (entry_time is None or entry is None or
             not all(isfinite(x) and x > 0 for x in (predicted, actual, reference, entry)) or
             not issued < entry_time < target or
@@ -116,7 +119,17 @@ def trading_replay(rows, cost=0.50):
         if abs(predicted - reference) <= cost or not direction:
             skipped += 1
             continue
+        reason = "time"
+        if managed:
+            atr, bars = row[7:]
+            result = atr_exit(entry, direction, atr, bars) if atr is not None else None
+            if result is None:
+                skipped += 1
+                continue
+            actual, reason, _ = result
         pnl.append(direction * (actual - entry) - cost)
+        exits[reason] = exits.get(reason, 0) + 1
+        # Reserve full forecast horizon in both modes for comparable overlap rules.
         last_exit = target
     n = len(pnl)
     if not n:
@@ -135,7 +148,7 @@ def trading_replay(rows, cost=0.50):
     return {"trades": n, "skipped": skipped, "net": equity, "win_rate": 100*sum(x>0 for x in pnl)/n,
             "profit_factor": gross_profit/gross_loss if gross_loss else None,
             "expectancy": mean, "drawdown": drawdown, "trade_mean_sd": mean/sd if sd else None,
-            "curve": curve}
+            "curve": curve, "exits": exits}
 
 
 def forecast_replays(conn):
@@ -149,7 +162,7 @@ def forecast_replays(conn):
         SELECT *, row_number() OVER (PARTITION BY provider,frame ORDER BY origin DESC) AS rn FROM recent
     )
     SELECT f.provider,f.frame,f.predicted_close,f.actual_close,f.reference_close,f.issued_at,f.target,
-           b.time,b.open
+           b.time,b.open, atr.value, path.bars
     FROM limited f LEFT JOIN market_bars b ON b.symbol='XAUUSD_l' AND b.timeframe='M1'
       AND b.source='ea_utc' AND b.time=f.entry_time AND f.entry_time<f.target
       AND NOT EXISTS (
@@ -160,11 +173,28 @@ def forecast_replays(conn):
             AND e.candle_open=m.time AND e.source='ea_utc' AND e.received_at>=m.time+interval '1 minute'
             AND e.received_at<=now()))
       )
+    LEFT JOIN LATERAL (
+        SELECT CASE WHEN count(*)=14 AND min(time)=f.origin-interval '210 minutes'
+                    THEN avg(greatest(high-low,abs(high-prev),abs(low-prev))) END AS value
+        FROM (
+          SELECT time,high,low,lag(close) OVER (ORDER BY time) AS prev
+          FROM market_bars m WHERE m.symbol='XAUUSD_l' AND m.timeframe='M15'
+            AND m.source='ea_utc' AND m.time>=f.origin-interval '225 minutes' AND m.time<f.origin
+            AND EXISTS (SELECT 1 FROM market_ingestion_events e WHERE e.symbol=m.symbol AND e.timeframe=m.timeframe
+              AND e.candle_open=m.time AND e.source='ea_utc' AND e.received_at>=m.time+interval '15 minutes'
+              AND e.received_at<=f.issued_at)
+        ) a WHERE prev IS NOT NULL
+    ) atr ON b.time IS NOT NULL
+    LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_array(m.open,m.high,m.low,m.close) ORDER BY m.time) AS bars
+        FROM market_bars m WHERE m.symbol='XAUUSD_l' AND m.timeframe='M1' AND m.source='ea_utc'
+          AND m.time>=b.time AND m.time<f.target
+    ) path ON b.time IS NOT NULL
     WHERE f.rn<=100 ORDER BY f.provider,f.frame,f.issued_at""").fetchall()
     grouped = {}
     for provider,frame,*row in rows:
         grouped.setdefault(frame,{}).setdefault(provider,[]).append(row)
-    return {frame:{provider:{str(cost):trading_replay(items,cost) for cost in (0.25,0.5,1.0)}
+    return {frame:{provider:{str(cost):dict(trading_replay(items,cost), managed=trading_replay(items,cost,managed=True)) for cost in (0.25,0.5,1.0)}
                    for provider,items in providers.items()} for frame,providers in grouped.items()}
 
 
