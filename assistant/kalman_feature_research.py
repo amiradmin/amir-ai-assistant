@@ -8,12 +8,19 @@ def evaluate(bars,step,cost_bps=2.0):
     data=[]
     eligible=0
     exclusions={}
+    short_exclusions={}
+    short_data=[]
     short=step==900
     for history,future in eligible_windows(bars,step,adaptive=short,short_m15=short):
         x=features(history,step)
         if x is None:
             continue
         eligible+=1
+        short_g,short_reason=groups_with_reason(history,step,short=True)
+        if short_g is None:
+            short_exclusions[short_reason]=short_exclusions.get(short_reason,0)+1
+        else:
+            short_data.append((history[-1]['time']+step,future[-1]['time']+step,x,short_g,10000*(np.array([b['close'] for b in future])/history[-1]['close']-1)))
         g,reason=groups_with_reason(history,step)
         if g is None:
             exclusions[reason]=exclusions.get(reason,0)+1
@@ -21,8 +28,21 @@ def evaluate(bars,step,cost_bps=2.0):
         ref=history[-1]["close"]
         data.append((history[-1]["time"]+step,future[-1]["time"]+step,x,g,
                      10000*(np.array([b["close"] for b in future])/ref-1)))
+    original_by_origin={r[0]:r for r in data}
+    paired=[r for r in short_data if r[0] in original_by_origin]
+    def run(rows,mode):
+        return evaluate_samples([(o,t,np.concatenate([x]+([g[k] for k in GROUPS] if mode else [])),y) for o,t,x,g,y in rows],cost_bps)
+    adaptive={"original_eligible":len(data),"short_eligible":len(short_data),
+              "matched_eligible":len(paired),"short_exclusion_reasons":short_exclusions,
+              "short_minimum":24,"original_minimum":51}
+    if len(paired)>=1000:
+        adaptive["matched"]={"V1":run(paired,False),"SHORT":run(paired,True),
+            "ORIGINAL":run([original_by_origin[r[0]] for r in paired],True)}
+    if len(short_data)>=1000:
+        adaptive["expanded"]={"V1":run(short_data,False),"SHORT":run(short_data,True)}
+    adaptive["note"]="Matched compares original and short profiles on the same origins; expanded compares short profile with V1 on its own origins. Do not compare unmatched holdouts."
     if len(data)<1000:
-        return {"status":"INSUFFICIENT_DATA","samples":len(data),"v1_eligible":eligible,"excluded":eligible-len(data),"exclusion_reasons":exclusions,"minimum":1000}
+        return {"status":"INSUFFICIENT_DATA","samples":len(data),"v1_eligible":eligible,"excluded":eligible-len(data),"exclusion_reasons":exclusions,"minimum":1000,"adaptive_history":adaptive}
     experiments={}
     configurations={"V1":(),"ALL":GROUPS,**{g:(g,) for g in GROUPS}}
     for name,keys in configurations.items():
@@ -43,6 +63,6 @@ def evaluate(bars,step,cost_bps=2.0):
                        "v1_brier":base.get("brier"),"v1_policy":base.get("policy")})
     return {"status":"RESEARCH_ONLY","version":"market-features-v1","samples":len(data),
             "v1_eligible":eligible,"excluded":eligible-len(data),"exclusion_reasons":exclusions,"minimum_history":51,
-            "feature_groups":list(GROUPS),"cost_bps":cost_bps,
+            "adaptive_history":adaptive,"feature_groups":list(GROUPS),"cost_bps":cost_bps,
             "experiments":experiments,"selected":chosen,
             "note":"Identical origins and splits across variants. Selection uses validation Brier only. Single-group additions are not causal feature importance. OHLCV uses tick volume, UTC clock features, rolling RSI and directional index approximations. No live promotion."}
