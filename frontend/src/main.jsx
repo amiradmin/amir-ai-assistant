@@ -470,11 +470,47 @@ function KalmanFeatureResearch({timeframe}){
   <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating seven feature sets…':'Run feature comparison'}</button>
   {error&&<p role="alert">{error}</p>}
   {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples} matched windows · {result.v1_eligible} V1 eligible · {result.excluded??'—'} excluded</p>
+   {result.exclusion_reasons&&<p>Excluded by reason: {Object.entries(result.exclusion_reasons).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')||'None'}</p>}
    {result.experiments&&<><label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
     <p>Validation-selected feature set: <strong>{chosen?.selected??'—'}</strong> · test Brier {num(chosen?.result?.brier)} versus V1 {num(chosen?.v1_brier)}</p>
     <div style={{overflowX:'auto'}}><table><thead><tr>{['Feature set','Model','Validation Brier','Test Brier','Baseline Brier','Signals','Signal coverage','Active accuracy','Net bps/origin'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.experiments).map(([name,v])=>{const row=v.stats?.find(r=>r.horizon===horizon);return <tr key={name}><td>{name}{chosen?.selected===name?' · selected':''}</td><td>{row?.model??'—'}</td><td>{num(row?.validation_brier)}</td><td>{num(row?.brier)}</td><td>{num(row?.baseline_brier)}</td><td>{row?.policy?.signals??'—'}</td><td>{pct(row?.policy?.coverage)}</td><td>{pct(row?.policy?.directional_accuracy)}</td><td>{num(row?.policy?.mean_net_bps_per_origin)}</td></tr>})}</tbody></table></div>
     <small>{result.note} Hypothetical overlapping close-to-close observations, not executable strategy returns.</small>
    </>}
+  </>}
+ </details>;
+}
+
+function KalmanMultiframeResearch(){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[experiment,setExperiment]=useState('M5_H1');
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-multiframe?timeframe=M15&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Multi-timeframe API returned '+response.status);
+   const data=await response.json();
+   if(!c.signal.aborted)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const e=result?.experiments?.[experiment];
+ return <details style={{marginTop:14}}><summary>Multi-Timeframe Intelligence V1 · M15 research</summary>
+  <p>Align closed M1, M5, H1 and H4 context with each M15 origin. No stale context filling. Each experiment compares identical origins against V1.</p>
+  <label>Assumed round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating context experiments…':'Run multi-timeframe comparison'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples} eligible M15 origins</p>
+   <table><thead><tr>{['Context','Available origins','Context bars','Exclusion reasons'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.context_bars??{}).map(([f,n])=><tr key={f}><td>{f}</td><td>{result.available?.[f]??0}</td><td>{n}</td><td>{Object.entries(result.exclusions?.[f]??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')||'None'}</td></tr>)}</tbody></table>
+   <label>Context experiment <select value={experiment} onChange={v=>setExperiment(v.target.value)}>{Object.entries(result.experiments??{}).map(([k,v])=><option key={k} value={k}>{k} ({v.samples} origins)</option>)}</select></label>
+   {e&&<><p>{e.status.replaceAll('_',' ')} · {e.samples} matched origins · {e.test_n??0} holdout samples</p>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Validation choice','V1 test Brier','Multi test Brier','Baseline Brier','Selected signals','Coverage','Active accuracy','Net bps/origin'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{(e.comparison??[]).map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{v.selected}</td><td>{num(v.v1_brier)}</td><td>{num(v.multi_brier)}</td><td>{num(v.baseline_brier)}</td><td>{v.selected_policy?.signals??0}</td><td>{pct(v.selected_policy?.coverage)}</td><td>{pct(v.selected_policy?.directional_accuracy)}</td><td>{num(v.selected_policy?.mean_net_bps_per_origin)}</td></tr>)}</tbody></table></div></>}
+   <small>{result.note}</small>
   </>}
  </details>;
 }
@@ -565,6 +601,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
   <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
   <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
+  {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
