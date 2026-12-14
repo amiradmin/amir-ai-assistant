@@ -97,6 +97,33 @@ function usePageRoute() {
  }
  return [page, setPage];
 }
+
+function SignalDecision({monitors,release}) {
+ const rows=PROVIDERS.map(provider=>({provider,data:monitors[provider]?.data}));
+ const now=Date.now()/1000;
+ const eligible=rows.filter(({data:d})=>d?.status==='ENTRY_CONFIRMED' && !d.data_issue &&
+  ['BUY','SELL'].includes(d.setup?.direction) && Number.isFinite(d.setup?.expires_at) && d.setup.expires_at>now &&
+  d.alignment?.fresh===true && d.alignment?.verified?.M15===true && d.alignment?.verified?.H1===true);
+ const directions=new Set(eligible.map(r=>r.data.setup.direction));
+ const newsHold=!release || (Number.isFinite(release.at) && now>=release.at-1800 && (!Number.isFinite(release.expires_at) || now<release.expires_at));
+ const candidate=eligible.length>=2 && directions.size===1 && !newsHold ? eligible[0] : null;
+ const d=candidate?.data, l=d?.setup?.levels;
+ const valid=l && Array.isArray(l.zone) && l.zone.length===2 && [...l.zone,l.stop,l.tp1,l.reward_risk,d.price].every(Number.isFinite) &&
+  l.zone[0]<=d.price && d.price<=l.zone[1] && l.reward_risk>=1.5 &&
+  (d.setup.direction==='BUY'?l.stop<l.zone[0]&&l.tp1>l.zone[1]:l.stop>l.zone[1]&&l.tp1<l.zone[0]);
+ const conflict=rows.some(({data})=>['BUY','SELL'].includes(data?.setup?.direction)&&data.status==='ENTRY_CONFIRMED'&&data.setup.direction!==d?.setup?.direction);
+ const action=valid&&!conflict?d.setup.direction:'WAIT';
+ return <section className="panel manual-setup" id="signals-decision">
+  <div className="heading"><div><h2>AI Trading Decision · XAUUSD</h2><p>Manual decision support · experimental consensus</p></div><strong className={action==='BUY'?'green':action==='SELL'?'red':''}>{action}</strong></div>
+  <p role="status">{newsHold?'News calendar unavailable or release risk window active.':action!=='WAIT'?'Confirmed setups agree; review live quote and risk before entering.':eligible.length<2?'Waiting for at least two verified, confirmed setups.':directions.size!==1?'Confirmed providers disagree.':'Waiting for valid entry zone, reward/risk and agreement.'}</p>
+  <dl>{[['Confirmed providers',eligible.length+' / '+rows.length],['Entry zone',action==='WAIT'?'—':l.zone.map(fmt).join(' – ')],['Stop loss',action==='WAIT'?'—':fmt(l.stop)],['Take profit',action==='WAIT'?'—':fmt(l.tp1)],['Reward / risk',action==='WAIT'?'—':fmt(l.reward_risk)+':1'],['Plan source',action==='WAIT'?'—':LABELS[candidate.provider]]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  <SignalDisclosure title="Provider agreement and blockers" storageKey="decision/providers" defaultOpen={false}>
+   <dl>{rows.map(({provider,data})=><div key={provider}><dt>{LABELS[provider]}</dt><dd>{data?.status??'Unavailable'} · {data?.setup?.direction??'—'}</dd><dd>{data?.data_issue??data?.next_action??'Waiting for monitor'}</dd></div>)}</dl>
+  </SignalDisclosure>
+  <small>Equal provider votes, not a probability of success. Uses existing setup monitors, not independent ARIMA or Kalman votes. No orders are submitted by this panel.</small>
+ </section>;
+}
+
 function App(){
  const gemini = useManualSetup('gemini');
  const groq = useManualSetup('groq');
@@ -125,8 +152,10 @@ function App(){
  {page==='Markets'&&table}
  {page==='Terminal'&&<div className="split">{chart}<section className="panel"><h2>Manual Trade Planner</h2><p>Planning only · no orders</p><div className="tabs">{['BUY','SELL'].map(s=><button key={s} className={side===s?'active':''} onClick={()=>setSide(s)}>{s}</button>)}</div>{[['Entry',entry,setEntry],['Stop loss',stop,setStop],['Target',target,setTarget]].map(([l,v,s])=><label key={l}>{l}<input type="number" step="any" value={v} onChange={e=>s(e.target.value)}/></label>)}<p>Reward / risk: {+entry>0&&+stop>0&&+target>0&&(side==='BUY'?+stop<+entry&&+target>+entry:+stop>+entry&&+target<+entry)?fmt(Math.abs((target-entry)/(entry-stop))):'—'}</p><small>No broker execution.</small></section></div>}
  {page==='AI Signals'&&<>
+ <SignalDecision monitors={monitors} release={calendar?.release}/>
  <FedRelease fed={fed} alerts={fedAlerts} calendar={calendar}/>
  <nav className="signals-jump" aria-label="On this page">
+  <a href="#signals-decision">Trading decision</a>
   <a href="#signals-entry-checklist">Entry checklist</a>
   <a href="#signals-consensus">AI consensus</a>
   <a href="#signals-kalman">Kalman Filter</a>
