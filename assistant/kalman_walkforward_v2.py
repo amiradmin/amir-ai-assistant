@@ -59,7 +59,7 @@ def diagnostics(records,h,step,cost):
             "net_interval_by_block_days":interval(net,origins,step),
             "brier_gap_interval_by_block_days":interval((p-y)**2-(base-y)**2,origins,step)}
 
-def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE"):
+def build_samples(primary,contexts,experiment="ADAPTIVE"):
     keys=CONFIGS[experiment]
     indexes={}
     for key in keys:
@@ -87,6 +87,10 @@ def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE"):
             extra.append(v)
         enhanced=np.concatenate([x]+extra) if len(extra)==len(keys) else None
         all_data.append((o,t,x,enhanced,y,classify(history,900)["regime"]))
+    return all_data
+
+def evaluate(primary,contexts,cost=2.,experiment="ADAPTIVE"):
+    all_data=build_samples(primary,contexts,experiment)
     n=len(all_data)
     matched=sum(r[3] is not None for r in all_data)
     if n<3000 or matched<1000:
