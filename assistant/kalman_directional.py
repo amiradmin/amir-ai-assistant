@@ -54,13 +54,13 @@ def evaluate(bars,step,cost_bps=2.0):
                      10000*(np.array([b["close"] for b in future])/ref-1)))
     return evaluate_samples(data,cost_bps)
 
-def evaluate_samples(data,cost_bps=2.0):
+def evaluate_samples(data,cost_bps=2.0,split=None):
     n=len(data)
     if n<1000:
         return {"status":"INSUFFICIENT_DATA","samples":n,"minimum":1000}
     origin=np.array([r[0] for r in data]); target=np.array([r[1] for r in data])
     x=np.array([r[2] for r in data]); ret=np.array([r[3] for r in data])
-    a,b,c=[origin[int(n*f)] for f in (.5,.65,.8)]
+    a,b,c=[origin[int(n*f)] for f in (.5,.65,.8)] if split is None else split
     fit=(origin<a)&(target<=a)
     cal=(origin>=a)&(origin<b)&(target<=b)
     val=(origin>=b)&(origin<c)&(target<=c)
