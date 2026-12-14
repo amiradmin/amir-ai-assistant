@@ -112,3 +112,39 @@ def walkforward_research(request):
     with threadpool_limits(limits=1):
         result=evaluate(bars,step,cost)
     return Response(dict(result,timeframe=frame,bars=len(bars),cost_bps=cost))
+
+
+@api_view(["GET"])
+def walkforward_v2(request):
+    from assistant.kalman_walkforward_v2 import evaluate, CONFIGS
+    from assistant.kalman_multiframe import STEPS
+    frame=request.query_params.get("timeframe","M15")
+    experiment=request.query_params.get("experiment","ADAPTIVE")
+    if frame!="M15" or experiment not in CONFIGS:
+        return Response({"detail":"Invalid M15 experiment","experiments":list(CONFIGS)},status=422)
+    try:
+        cost=float(request.query_params.get("cost_bps","2"))
+    except (ValueError,TypeError):
+        return Response({"detail":"Invalid cost_bps"},status=422)
+    if not isfinite(cost) or not 0<=cost<=100:
+        return Response({"detail":"cost_bps must be between 0 and 100"},status=422)
+    with connection() as conn:
+        raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,open,high,low,close,tick_volume,source
+            FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe='M15'
+            AND time<=clock_timestamp()-interval '15 minutes'
+            ORDER BY time DESC LIMIT 20000""").fetchall()
+        primary=[dict(zip(("time","open","high","low","close","volume","source"),row)) for row in reversed(raw)]
+        contexts={}
+        if primary:
+            first,last=primary[0]["time"],primary[-1]["time"]+900
+            for f in sorted({k.split("_")[0] for k in CONFIGS[experiment] if k!="SHORT"}):
+                step=STEPS[f]
+                rows=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
+                    FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
+                    AND time>=to_timestamp(%s) AND time<=to_timestamp(%s)
+                    ORDER BY time DESC LIMIT 350000""",(f,first-80*step,last-step)).fetchall()
+                contexts[f]=[dict(zip(("time","close","source"),row)) for row in reversed(rows)]
+    from threadpoolctl import threadpool_limits
+    with threadpool_limits(limits=1):
+        result=evaluate(primary,contexts,cost,experiment)
+    return Response(dict(result,timeframe=frame,bars=len(primary),cost_bps=cost))
