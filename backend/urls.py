@@ -115,3 +115,6 @@ urlpatterns += [path("kalman-walkforward/v2",walkforward_v2)]
 
 from .kalman_directional import directional_v2
 urlpatterns += [path("kalman-directional/v2",directional_v2)]
+
+from .kalman_directional import ensemble_research
+urlpatterns += [path("kalman-ensemble",ensemble_research)]
