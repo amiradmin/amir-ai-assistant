@@ -23,15 +23,48 @@ def train(bars,step):
     data=list(examples(bars,step))
     if len(data)<500:
         return None
+    origin=np.array([r[0] for r in data])
+    target=np.array([r[1] for r in data])
     x=np.array([r[2] for r in data])
     ref=np.array([r[3] for r in data])
-    y=10000*np.log(np.array([r[4] for r in data])/ref[:,None])
-    # Fixed strong regularization from prior research; fit all resolved historical labels.
-    model=make_pipeline(StandardScaler(),Ridge(alpha=1000)).fit(x,y)
+    actual=np.array([r[4] for r in data])
+    y=10000*np.log(actual/ref[:,None])
+    c1,c2=origin[int(len(data)*.6)],origin[int(len(data)*.8)]
+    initial=(origin<c1)&(target<=c1)
+    validation=(origin>=c1)&(target<=c2)&(origin<c2)
+    fit=(origin<c2)&(target<=c2)
+    test=origin>=c2
+    if min(initial.sum(),validation.sum(),test.sum())<50:
+        return None
+    def fitted(mask,half_life):
+        weights=np.ones(int(mask.sum())) if not half_life else np.exp2(-(target[mask].max()-target[mask])/(half_life*86400))
+        return make_pipeline(StandardScaler(),Ridge(alpha=1000)).fit(x[mask],y[mask],ridge__sample_weight=weights,standardscaler__sample_weight=weights)
+    def prices(model,mask):
+        return ref[mask,None]*np.exp(np.clip(model.predict(x[mask]),-1000,1000)/10000)
+    candidates=[]
+    for days in (0,30,90):
+        p=prices(fitted(initial,days),validation)
+        candidates.append((float(np.mean(np.abs(p-actual[validation]))),days))
+    _,days=min(candidates)
+    prediction=prices(fitted(fit,days),test)
+    truth=actual[test]
+    reference=ref[test,None]
+    original=reference*np.exp(x[test,3,None]/10000)*(1+x[test,0,None]*np.arange(1,6)/10000)
+    historical=[]
+    for h in range(5):
+        a=truth[:,h]; r=reference[:,0]; p=prediction[:,h]; o=original[:,h]
+        historical.append({"horizon":h+1,"n":int(test.sum()),
+            "ridge_accuracy":float(100*np.mean(np.sign(p-r)==np.sign(a-r))),
+            "original_accuracy":float(100*np.mean(np.sign(o-r)==np.sign(a-r))),
+            "ridge_mae":float(np.mean(np.abs(p-a))),"original_mae":float(np.mean(np.abs(o-a))),
+            "baseline_mae":float(np.mean(np.abs(r-a)))})
+    model=fitted(np.ones(len(data),dtype=bool),days)
     scaler,ridge=model.steps[0][1],model.steps[1][1]
-    return {"version":"ridge-v1","samples":len(data),"target_end":int(data[-1][1]),
+    return {"version":"ridge-hybrid-v2","samples":len(data),"target_end":int(target.max()),
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
-            "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000}
+            "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
+            "half_life_days":days,"historical":historical,"holdout_start":int(c2),
+            "historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
 def predict(model,history,step):
     x=features(history,step)
