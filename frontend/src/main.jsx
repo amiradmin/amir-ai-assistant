@@ -408,6 +408,42 @@ function KalmanRegimeSpecialists({timeframe}){
  </details>;
 }
 
+function KalmanDirectionalResearch({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-directional?timeframe='+encodeURIComponent(timeframe)+'&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Directional research API returned '+response.status);
+   const data=await response.json();
+   if(!c.signal.aborted&&data.timeframe===timeframe)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const row=result?.stats?.find(v=>v.horizon===horizon);
+ return <details style={{marginTop:14}}><summary>Directional Intelligence V1 · historical research · {timeframe}</summary>
+  <p>Logistic regression and histogram gradient boosting, with separate probability calibration and validation-only BUY / SELL / WAIT selection.</p>
+  <label>Assumed round-trip cost (basis points) <input type="number" min="0" max="100" step=".1" value={cost} onChange={e=>setCost(e.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Training and evaluating…':'Run directional evaluation'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples} paired windows · {result.bars} candles · cost {result.cost_bps??'—'} bps</p>
+   {result.stats&&<><p>Fit {result.fit_n} · Calibration {result.calibration_n} · Validation {result.validation_n} · Test {result.test_n}</p>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Classifier','Confidence threshold','Brier','Raw Brier','Baseline Brier','BUY','SELL','WAIT','Signal coverage','Active accuracy','Net bps/signal','Net bps/origin'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.stats.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{v.model??v.status}</td><td>{v.threshold==null?'WAIT only':pct(v.threshold)}</td><td>{num(v.brier)}</td><td>{num(v.raw_brier)}</td><td>{num(v.baseline_brier)}</td><td>{v.policy?.buy??'—'}</td><td>{v.policy?.sell??'—'}</td><td>{v.policy?.wait??'—'}</td><td>{pct(v.policy?.coverage)}</td><td>{pct(v.policy?.directional_accuracy)}</td><td>{num(v.policy?.mean_net_bps)}</td><td>{num(v.policy?.mean_net_bps_per_origin)}</td></tr>)}</tbody></table></div>
+    <label>Probability reliability horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    {row?.reliability&&<><p>Binary accuracy {pct(row.binary_accuracy)} · majority baseline {pct(row.majority_accuracy)}</p><table><thead><tr><th>Predicted UP probability</th><th>Observed UP frequency</th><th>Samples</th></tr></thead><tbody>{row.reliability.map((v,i)=><tr key={i}><td>{pct(v.mean_probability)}</td><td>{pct(v.observed_frequency)}</td><td>{v.n}</td></tr>)}</tbody></table></>}
+    <small>{result.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -492,6 +528,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
   <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
   <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
+  <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
