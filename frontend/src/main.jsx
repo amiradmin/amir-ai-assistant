@@ -858,6 +858,39 @@ function KalmanDQNV4Research(){
  </details>;
 }
 
+function KalmanDQNV5Research(){
+ const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2');
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setData(null);
+  try{
+   const response=await fetch('/api/kalman-dqn/v5?timeframe=M15&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Kalman V5 API returned '+response.status);
+   const value=await response.json();if(!c.signal.aborted)setData(value);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(4):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Reinforcement Learning Kalman V5 · selective directional intelligence</summary>
+  <p>Three fixed seeds, multi-objective delayed reward, validation-only thresholds and non-overlapping 75-minute research decisions. No live execution.</p>
+  <label>Assumed round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={e=>setCost(e.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating three seeds…':'Run V5 research'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {data&&<><p>{data.status.replaceAll('_',' ')} · {data.samples} eligible origins · cost {data.cost_bps??'—'} bps · seeds {data.seeds?.join(', ')}</p>
+   {data.summary&&<><div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origins','BUY','SELL','WAIT','Coverage','Active accuracy','Net bps/signal','Net bps/origin','Price MAE bps','Positive folds','Gate'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries(data.summary).map(([k,v])=>{const p=v.policy;return <tr key={k}><td>{k}</td><td>{p.n}</td><td>{p.buy}</td><td>{p.sell}</td><td>{p.wait}</td><td>{pct(p.coverage)}</td><td>{pct(p.directional_accuracy)}</td><td>{num(p.mean_net_bps)}</td><td>{num(p.mean_net_bps_per_origin)}</td><td>{num(v.mae_bps)}</td><td>{v.positive_folds}</td><td>{v.research_gate}</td></tr>})}</tbody></table></div>
+    <details><summary>Validation and seed diagnostics</summary>{data.folds.map(f=><div key={f.fold}><h4>Fold {f.fold} · {f.status} · {f.enabled?'Enabled':'WAIT / unavailable'}</h4><p>Validation net bps/origin: {JSON.stringify(f.validation_net_per_origin??{})}</p><p>Thresholds: {JSON.stringify(f.thresholds??{})}</p>{(f.seeds??[]).map(v=><p key={v.seed}>Seed {v.seed} · {v.updates} updates · {v.replay_size} replay transitions · actions {v.action_counts.join(' / ')}</p>)}</div>)}</details>
+    <details><summary>Cost sensitivity and five-day intervals</summary>{Object.entries(data.summary).map(([k,v])=><p key={k}>{k}: {v.net_interval?.['5']?.interval?.map(num).join(' to ')??'—'} · {(v.cost_sensitivity??[]).map(c=>c.cost_bps+' bps: '+num(c.mean_net_bps_per_origin)).join(' | ')}</p>)}</details>
+    <small>{data.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -954,6 +987,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanQLearningResearch/>}
   {timeframe==="M15"&&<KalmanDQNResearch/>}
   {timeframe==="M15"&&<KalmanDQNV4Research/>}
+  {timeframe==="M15"&&<KalmanDQNV5Research/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
