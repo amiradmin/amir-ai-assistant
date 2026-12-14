@@ -12,7 +12,7 @@ from backend.kalman_outlook_schema import SHADOW_SCHEMA
 def ensure_model(frame,step):
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if saved:
+        if saved and saved[1].get("version")=="ridge-hybrid-v2" and time.time()-saved[0].timestamp()<21600:
             return saved
         raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
             FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
@@ -22,10 +22,20 @@ def ensure_model(frame,step):
     model=train(bars,step)
     if model is None:
         logging.warning("Shadow %s: insufficient training data",frame)
-        return None
+        return saved
+    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")=="ridge-hybrid-v2":
+        return saved
     with connection() as conn:
-        conn.execute("INSERT INTO kalman_shadow_models(frame,payload) VALUES(%s,%s) ON CONFLICT(frame) DO NOTHING",(frame,Jsonb(model)))
-        saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
+        conn.execute("SELECT pg_advisory_xact_lock(847199)")
+        current=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
+        if current and current[1].get("version")=="ridge-hybrid-v2" and current[1]["target_end"]>=model["target_end"]:
+            return current
+        if current:
+            conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,current[0],Jsonb(current[1])))
+        saved=conn.execute("""INSERT INTO kalman_shadow_models(frame,payload) VALUES(%s,%s)
+            ON CONFLICT(frame) DO UPDATE SET created_at=clock_timestamp(),payload=EXCLUDED.payload
+            RETURNING created_at,payload""",(frame,Jsonb(model))).fetchone()
+        conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,saved[0],Jsonb(saved[1])))
     logging.info("Shadow %s trained on %s origins",frame,model["samples"])
     return saved
 
@@ -68,14 +78,20 @@ def main():
         conn.execute(SHADOW_SCHEMA)
     models={}
     attempted={}
+    from concurrent.futures import ThreadPoolExecutor
+    pool=ThreadPoolExecutor(max_workers=1)
+    pending={}
     while True:
         for frame,step in INTERVALS.items():
             try:
-                if frame not in models and time.monotonic()-attempted.get(frame,-3600)>=3600:
-                    attempted[frame]=time.monotonic()
-                    saved=ensure_model(frame,step)
+                if frame in pending and pending[frame].done():
+                    future=pending.pop(frame)
+                    saved=future.result()
                     if saved:
                         models[frame]=saved
+                if frame not in pending and time.monotonic()-attempted.get(frame,-21600)>=(21600 if frame in models else 3600):
+                    attempted[frame]=time.monotonic()
+                    pending[frame]=pool.submit(ensure_model,frame,step)
                 cycle(frame,step,models.get(frame))
             except Exception:
                 logging.exception("Shadow cycle failed for %s",frame)
