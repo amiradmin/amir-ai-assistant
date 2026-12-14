@@ -131,7 +131,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const split=310,dx=24;
  const x=i=>12+i*(split-12)/Math.max(1,history.length-1);
  const color=frame.trend==='Bullish'?'#20c997':frame.trend==='Bearish'?'#f05268':'#e5b844';
- return <section className="panel" style={{width:'100%',maxWidth:650,boxSizing:'border-box'}}>
+ return <section className="panel" style={{width:'100%',maxWidth:'none',boxSizing:'border-box'}}>
   <div className="tabs" aria-label="Forecast timeframe" style={{marginBottom:16,flexWrap:'wrap'}}>{Object.keys(KALMAN_FRAMES).map(t=><button type="button" key={t} className={timeframe===t?'active':''} aria-pressed={timeframe===t} onClick={()=>onSelect(t)}>{t}</button>)}</div>
   <div className="heading"><h2>{timeframe} price outlook</h2><strong style={{color}}>{usable?frame.trend+' · '+fmt(frame.score):frame.status}</strong></div>
   {history.length>0?<svg viewBox="0 0 510 210" width="100%" role="img" aria-label="Past closed prices and five projected candle bodies">
