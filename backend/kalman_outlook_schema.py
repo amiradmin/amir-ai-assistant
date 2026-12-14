@@ -32,5 +32,7 @@ CREATE TABLE IF NOT EXISTS kalman_shadow_v1 (
 );
 ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS lower_bound DOUBLE PRECISION;
 ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS upper_bound DOUBLE PRECISION;
+ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS adaptive_lower_bound DOUBLE PRECISION;
+ALTER TABLE kalman_shadow_v1 ADD COLUMN IF NOT EXISTS adaptive_upper_bound DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS kalman_shadow_pending ON kalman_shadow_v1(frame,target) WHERE actual IS NULL;
 """
