@@ -75,7 +75,7 @@ function Chart({bars, setupData, timeframe}) {
   {!!markers.size && <small>Chart markers · B Breakout · R Retest · E Entry confirmed</small>}
  </>;
 }
-const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Data Health':'/data-health','Forex Predictor':'/forex-predictor','Trade Setup History':'/trade-setup-history'});
+const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','Kalman Filter':'/kalman-filter','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Data Health':'/data-health','Forex Predictor':'/forex-predictor','Trade Setup History':'/trade-setup-history'});
 const pageFromPath = () => Object.keys(routes).find(name => routes[name] === window.location.pathname.replace(/[/]+$/, '')) || 'Dashboard';
 function usePageRoute() {
  const [page, updatePage] = useState(pageFromPath);
@@ -632,7 +632,7 @@ function App(){
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
- const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
+ const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['Kalman Filter',Activity],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
  const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><label>Chart setup <select value={chartProvider} onChange={event => setChartProvider(event.target.value)}>
  {PROVIDERS.map(provider => <option key={provider} value={provider}>{LABELS[provider]}</option>)}
  </select></label><Chart bars={bars} setupData={monitors[chartProvider].data} timeframe={tf}/><small>{last?'Last closed bar: '+new Date(last.time*1000).toISOString():'No market data'} · UTC</small></section>;
@@ -646,6 +646,16 @@ function App(){
  {page==='Forex Predictor'&&<ForexPredictor/>}
  {page==='Markets'&&table}
  {page==='Terminal'&&<div className="split">{chart}<section className="panel"><h2>Manual Trade Planner</h2><p>Planning only · no orders</p><div className="tabs">{['BUY','SELL'].map(s=><button key={s} className={side===s?'active':''} onClick={()=>setSide(s)}>{s}</button>)}</div>{[['Entry',entry,setEntry],['Stop loss',stop,setStop],['Target',target,setTarget]].map(([l,v,s])=><label key={l}>{l}<input type="number" step="any" value={v} onChange={e=>s(e.target.value)}/></label>)}<p>Reward / risk: {+entry>0&&+stop>0&&+target>0&&(side==='BUY'?+stop<+entry&&+target>+entry:+stop>+entry&&+target<+entry)?fmt(Math.abs((target-entry)/(entry-stop))):'—'}</p><small>No broker execution.</small></section></div>}
+ {page==='Kalman Filter'&&<>
+ <section className="panel"><div className="heading"><div><h2>Kalman trend intelligence</h2><p>XAUUSD · Closed-candle research · Manual decision support</p></div><span className="pill">{tf}</span></div><div className="cards">{[['Trend',last?.kalman?.ready?last.kalman.trend:'—'],['Last close',fmt(last?.close)],['Filtered price',last?.kalman?.ready?fmt(last.kalman.filtered_price):'—']].map(([label,value])=><div className="metric" key={label}><small>{label}</small><strong>{value}</strong></div>)}</div><small>Research only. No validated position-entry strategy or broker execution.</small></section>
+ <section className="panel" id="kalman-chart" style={{scrollMarginTop: "100px"}}>
+  <SignalDisclosure title="Kalman Filter · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-section" anchor="kalman-chart" defaultOpen={true}>
+  <div className="heading"><div><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
+  <Chart bars={bars} setupData={null} timeframe={tf}/>
+  <small>{status} · {last?new Date(last.time*1000).toISOString():'No market data'} · UTC</small>
+  </SignalDisclosure>
+ </section>
+ </>}
  {page==='AI Signals'&&<>
  <SignalDecision monitors={monitors} calendar={calendar}/>
  <FedRelease fed={fed} alerts={fedAlerts} calendar={calendar}/>
@@ -653,17 +663,10 @@ function App(){
   <a href="#signals-decision">Trading decision</a>
   <a href="#signals-entry-checklist">Entry checklist</a>
   <a href="#signals-consensus">AI consensus</a>
-  <a href="#signals-kalman">Kalman Filter</a>
+  <a href="/kalman-filter" onClick={event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();setPage('Kalman Filter')}}}>Kalman Filter</a>
   {PROVIDERS.map(provider=><a key={provider} href={'#signals-'+provider}>{LABELS[provider]}</a>)}
  </nav>
  <EntryChecklist monitors={monitors} release={calendar?.release}/>
- <section className="panel" id="signals-kalman" style={{scrollMarginTop: "100px"}}>
-  <SignalDisclosure title="Kalman Filter · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-section" anchor="signals-kalman" defaultOpen={true}>
-  <div className="heading"><div><p>Closed-candle trend analysis · research only</p></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div>
-  <Chart bars={bars} setupData={null} timeframe={tf}/>
-  <small>{status} · {last?new Date(last.time*1000).toISOString():'No market data'} · UTC</small>
-  </SignalDisclosure>
- </section>
  <Sentiment signalsPage monitors={monitors}/>
  </>}
  </main></>;
