@@ -501,6 +501,61 @@ function RiskIntelligence({frames,newsHold,action,candidate}){
  </SignalDisclosure>;
 }
 
+
+const INTERMARKET_DEFAULTS=[['Dollar index','DXY'],['US 10-year yield',''],['US real yield',''],['Silver','XAGUSD_l'],['VIX','VIX'],['S&P 500','']];
+function intermarketStats(gold,other,now){
+ const series=bars=>new Map((Array.isArray(bars)?bars:[]).filter(b=>b.source==='ea_utc'&&Number.isFinite(b.time)&&Number.isFinite(b.close)&&b.close>0&&b.time+3600<=now).map(b=>[b.time,b.close]));
+ const a=series(gold),b=series(other),last=Math.max(...b.keys()),goldLast=Math.max(...a.keys());
+ if(!b.size)return {status:'No verified bars'};
+ const fresh=now-last-3600<=7200;
+ const prior=b.get(last-3600),change=prior?100*(b.get(last)/prior-1):null;
+ if(!fresh)return {status:'Stale / closed market',last,price:b.get(last)};
+ if(goldLast!==last||now-goldLast-3600>7200)return {status:'Gold / instrument not synchronized',last,price:b.get(last),change};
+ const pairs=[];
+ for(const t of [...b.keys()].sort((x,y)=>x-y)){
+ if(a.has(t)&&a.has(t-3600)&&b.has(t-3600))pairs.push([Math.log(a.get(t)/a.get(t-3600)),Math.log(b.get(t)/b.get(t-3600))]);
+ }
+ const p=pairs.slice(-48),n=p.length;
+ let correlation=null;
+ if(n>=24){
+ const x=p.reduce((s,v)=>s+v[0],0)/n,y=p.reduce((s,v)=>s+v[1],0)/n;
+ const xx=p.reduce((s,v)=>s+(v[0]-x)**2,0),yy=p.reduce((s,v)=>s+(v[1]-y)**2,0);
+ if(xx>0&&yy>0)correlation=Math.max(-1,Math.min(1,p.reduce((s,v)=>s+(v[0]-x)*(v[1]-y),0)/Math.sqrt(xx*yy)));
+ }
+ return {status:n>=24?'Fresh matched bars':'Insufficient matched returns',last,price:b.get(last),change,n,correlation};
+}
+function IntermarketAnalysis(){
+ const [symbols,setSymbols]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('amir-intermarket-symbols-v1')||'null');return INTERMARKET_DEFAULTS.map(([name,s],i)=>typeof v?.[i]==='string'?v[i]:s)}catch{return INTERMARKET_DEFAULTS.map(v=>v[1])}});
+ const [applied,setApplied]=useState(symbols),[data,setData]=useState({}),[clock,setClock]=useState(Date.now()/1000),[issue,setIssue]=useState('');
+ useEffect(()=>{
+ const controller=new AbortController();let busy=false;
+ async function load(){
+ if(busy)return;busy=true;
+ const read=async symbol=>{try{const r=await fetch('/api/market?symbol='+encodeURIComponent(symbol)+'&timeframe=H1&limit=120',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});return r.ok?(await r.json()).bars:null}catch{return null}};
+ try{
+ const names=[...new Set(['XAUUSD_l',...applied.filter(s=>/^[A-Za-z0-9_.-]{1,32}$/.test(s))])];
+ const result=await Promise.all(names.map(async s=>[s,await read(s)]));
+ if(!controller.signal.aborted){setData(Object.fromEntries(result));setClock(Date.now()/1000)}
+ }finally{busy=false}
+ }
+ setData({});load();const t=setInterval(load,60000);return()=>{controller.abort();clearInterval(t)};
+ },[applied]);
+ function apply(){
+ if(symbols.some(s=>s&&!/^[A-Za-z0-9_.-]{1,32}$/.test(s))){setIssue('Use exact MT5 symbols, letters/numbers/underscore/dot/hyphen only.');return}
+ setIssue('');setApplied([...symbols]);try{localStorage.setItem('amir-intermarket-symbols-v1',JSON.stringify(symbols))}catch{setIssue('Symbols applied for this visit only.')}
+ }
+ return <SignalDisclosure title="Intermarket analysis · verified H1 context" storageKey="decision/intermarket" defaultOpen={false}>
+ <p>Compare gold with broker instruments using stored closed H1 bars. Symbol names are configurable examples; confirm exact broker symbols and instrument units before using them.</p>
+ <div className="manual-inputs">{INTERMARKET_DEFAULTS.map(([name],i)=><label key={name}>{name} <input value={symbols[i]} placeholder="Exact MT5 symbol" onChange={e=>setSymbols(v=>v.map((s,j)=>i===j?e.target.value.trim():s))}/></label>)}<button onClick={apply}>Apply symbols</button></div>
+ {issue&&<p role="status">{issue}</p>}
+ <table><thead><tr>{['Instrument','Symbol','Last H1 close','1h return','Gold correlation','Matched returns','Status','Candle close UTC'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{INTERMARKET_DEFAULTS.map(([name],i)=>{
+ const s=applied[i],v=!s?{status:'Not configured'}:s==='XAUUSD_l'?{status:'Choose a distinct instrument'}:!Object.hasOwn(data,s)?{status:'Loading'}:data[s]===null?{status:'Feed unavailable'}:intermarketStats(data.XAUUSD_l,data[s],clock);
+ return <tr key={name}><td>{name}</td><td>{s||'—'}</td><td>{fmt(v.price)}</td><td>{Number.isFinite(v.change)?fmt(v.change)+'%':'—'}</td><td>{fmt(v.correlation)}</td><td>{v.n??'—'}</td><td>{v.status}</td><td>{Number.isFinite(v.last)?new Date((v.last+3600)*1000).toISOString():'—'}</td></tr>
+ })}</tbody></table>
+ <small>Correlation uses up to 48 matched one-hour log returns from the latest 120 H1 bars per instrument, at least 24 required. Missing hours are not bridged; stale or mismatched latest closes suppress correlation. Refresh every minute. Yield rows are only meaningful if the configured symbol actually represents the yield, not a bond price. Broker CFDs are not necessarily official index or yield feeds. Correlation is descriptive, not causation or a trade gate. Attach the existing collector to each available instrument to populate data; no external feed is assumed.</small>
+ </SignalDisclosure>;
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -555,6 +610,7 @@ function SignalDecision({monitors,calendar}) {
  <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
  <SessionIntelligence frames={frames}/>
+ <IntermarketAnalysis/>
  <RiskIntelligence frames={frames} newsHold={newsHold} action={action} candidate={candidate}/>
  <DecisionAlerts action={action} rows={rows} frames={frames} newsHold={newsHold}/>
  <PaperJournal action={action} candidate={candidate} eligible={eligible} frames={frames} strategy={strategy}/>
