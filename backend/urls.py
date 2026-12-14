@@ -100,3 +100,6 @@ urlpatterns += [path("kalman-regime/specialists",kalman_regime.specialists)]
 
 from .kalman_directional import research as kalman_directional
 urlpatterns += [path("kalman-directional",kalman_directional)]
+
+from .kalman_directional import feature_research as kalman_feature_research
+urlpatterns += [path("kalman-features",kalman_feature_research)]
