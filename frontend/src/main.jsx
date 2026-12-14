@@ -187,6 +187,36 @@ function strategyContext(frames,bars,newsHold){
  return wait('Mixed market structure: no preferred strategy.');
 }
 
+
+function walkForwardForecast(data,tf){
+ const step=DECISION_FRAMES[tf]*1000, models=data?.frames?.[tf]??{};
+ const histories=WEIGHT_MODELS.map(name=>({name,rows:new Map((Array.isArray(models[name]?.series)?models[name].series:[]).flatMap(p=>{
+ const origin=Date.parse(p.origin_at),target=Date.parse(p.target_at),issued=Date.parse(p.issued_at),evaluated=Date.parse(p.evaluated_at);
+ return [origin,target,issued,evaluated,p.reference_close,p.actual_close,p.predicted_close].every(Number.isFinite)&&target-origin===step&&issued>=origin&&issued<target&&evaluated>=target&&p.reference_close>0&&p.actual_close>0&&p.predicted_close>0?[[origin,{...p,origin,target,issued,evaluated}]]:[];
+ }))})).filter(m=>m.rows.size>=31);
+ if(histories.length<2)return {reason:'Waiting for at least two models with 31 timestamped completed forecasts.'};
+ const origins=[...histories[0].rows.keys()].filter(t=>histories.every(m=>m.rows.has(t)&&Math.abs(m.rows.get(t).actual_close-histories[0].rows.get(t).actual_close)<1e-5&&Math.abs(m.rows.get(t).reference_close-histories[0].rows.get(t).reference_close)<1e-5)).sort((a,b)=>a-b);
+ const samples=[];let lastTarget=-Infinity;
+ for(const t of origins){
+ if(t<lastTarget)continue;
+ const training=origins.filter(s=>s<t&&s>=t-90*86400000&&histories.every(m=>m.rows.get(s).evaluated<=t)).slice(-100);
+ // Non-overlapping training windows; no outcomes learned after the test origin.
+ const prior=[];let end=-Infinity;
+ for(const s of training){if(s>=end){prior.push(s);end=s+step}}
+ if(prior.length<30)continue;
+ const errors=histories.map(m=>prior.reduce((sum,s)=>sum+Math.abs(m.rows.get(s).predicted_close-m.rows.get(s).actual_close),0)/prior.length);
+ const floor=Math.max(.01,errors.reduce((s,v)=>s+v,0)/errors.length*.25);
+ const inverse=errors.map(v=>1/Math.max(floor,v)),total=inverse.reduce((s,v)=>s+v,0);
+ const points=histories.map(m=>m.rows.get(t)),ref=points[0].reference_close,actual=points[0].actual_close;
+ const equal=points.reduce((s,p)=>s+p.predicted_close,0)/points.length;
+ const adaptive=points.reduce((s,p,i)=>s+p.predicted_close*(.5/points.length+.5*inverse[i]/total),0);
+ samples.push({target:t+step,actual,ref,equal,adaptive});lastTarget=t+step;
+ }
+ if(!samples.length)return {reason:'No eligible test windows after 30 non-overlapping prior evaluated observations.',matched:origins.length};
+ const metrics=key=>({mae:samples.reduce((s,p)=>s+Math.abs(p[key]-p.actual),0)/samples.length,direction:100*samples.filter(p=>Math.sign(p[key]-p.ref)===Math.sign(p.actual-p.ref)).length/samples.length});
+ return {samples:samples.length,models:histories.map(m=>m.name),adaptive:metrics('adaptive'),equal:metrics('equal'),baseline:metrics('ref'),first:samples[0].target,last:samples.at(-1).target};
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -200,6 +230,7 @@ function SignalDecision({monitors,calendar}) {
  const frames=Object.keys(DECISION_FRAMES).map(tf=>({tf,...frameEvidence(evidence.bars[tf],tf,now),arima:forecastEvidence(evidence.forecasts,tf,now)}));
  const strategy=strategyContext(frames,evidence.bars,newsHold);
  const weighted=Object.keys(DECISION_FRAMES).map(tf=>({tf,...weightedOutlook(evidence.forecasts,tf,now)}));
+ const validation=Object.keys(DECISION_FRAMES).map(tf=>({tf,...walkForwardForecast(evidence.forecasts,tf)}));
  const candidate=eligible.length>=2 && directions.size===1 && !newsHold ? eligible[0] : null;
  const d=candidate?.data, l=d?.setup?.levels;
  const valid=l && Array.isArray(l.zone) && l.zone.length===2 && [...l.zone,l.stop,l.tp1,l.reward_risk,d.price].every(Number.isFinite) &&
@@ -230,6 +261,14 @@ function SignalDecision({monitors,calendar}) {
  <table><thead><tr><th>Model</th><th>MAE</th><th>Weight</th><th>Forecast</th></tr></thead><tbody>{f.rows.map(m=><tr key={m.name}><td>{LABELS[m.name]??m.name.toUpperCase()}</td><td>{fmt(m.mae)}</td><td>{(m.weight*100).toFixed(1)}%</td><td>{fmt(m.prediction)}</td></tr>)}</tbody></table></>}
  </div>)}
  <small>Research only. Weights use up to 100 shared completed outcomes from the prior 90 days, with at least 30 required. Lower MAE earns higher weight, blended equally with uniform weighting. Existing ensemble excluded to avoid double counting. Neutral band is 25% of weighted MAE. No probability or trading profitability is inferred.</small>
+ </SignalDisclosure>
+ <SignalDisclosure title="Walk-forward forecast validation" storageKey="decision/validation" defaultOpen={true}>
+ <p>Chronological held-out forecasts: adaptive weighting versus equal weights and no-change baseline.</p>
+ {validation.map(v=><div key={v.tf} className="entry-alignment"><h4>{v.tf}</h4>{v.reason?<p>{v.reason} {v.matched!=null?'Matched origins: '+v.matched:''}</p>:<>
+ <p>{v.samples} held-out non-overlapping windows · {v.models.join(', ')} · {new Date(v.first).toLocaleString()} – {new Date(v.last).toLocaleString()}</p>
+ <table><thead><tr><th>Method</th><th>MAE (USD/oz)</th><th>Direction accuracy</th></tr></thead><tbody>{[['Adaptive',v.adaptive],['Equal weights',v.equal],['No change',v.baseline]].map(([name,m])=><tr key={name}><td>{name}</td><td>{fmt(m.mae)}</td><td>{fmt(m.direction)}%</td></tr>)}</tbody></table>
+ {v.samples<30&&<small>Exploratory: fewer than 30 held-out windows.</small>}</>}</div>)}
+ <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
  <small>Equal provider setup votes remain the entry gate. Weighted numerical outlook is not yet a trade gate. No orders are submitted by this panel.</small>
  </section>;
