@@ -557,6 +557,45 @@ function KalmanWalkforward({timeframe}){
  </details>;
 }
 
+function KalmanWalkforwardV2(){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[experiment,setExperiment]=useState('ADAPTIVE'),[horizon,setHorizon]=useState(5),[profile,setProfile]=useState('ENHANCED');
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-walkforward/v2?timeframe=M15&experiment='+encodeURIComponent(experiment)+'&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Walk-forward V2 API returned '+response.status);
+   const data=await response.json();if(!c.signal.aborted)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const d=result?.summary?.[profile]?.find(v=>v.horizon===horizon)?.diagnostics;
+ const interval=v=>v?.interval?v.interval.map(num).join(' to '):'Insufficient blocks';
+ return <details style={{marginTop:14}}><summary>Walk-Forward Validation V2 · expanded M15 research</summary>
+  <p>Common chronological fold boundaries, matched baseline per experiment, and non-overlapping signal diagnostics.</p>
+  <label>Experiment <select value={experiment} onChange={v=>setExperiment(v.target.value)} disabled={busy}>{['ADAPTIVE','M1','M5','H1_SHORT','M5_H1_SHORT','ADAPTIVE_M5_H1'].map(k=><option key={k}>{k}</option>)}</select></label>
+  <label>Cost (round-trip bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating…':'Run V2 evaluation'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.experiment} · {result.samples} matched / {result.primary_samples} primary origins · {result.cost_bps} bps</p>
+   {result.summary&&<><label>Horizon <select value={horizon} onChange={v=>setHorizon(Number(v.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Profile','Completed folds','Brier','Baseline','Brier wins','Research gate (overlapping)','Non-overlap signals','Active accuracy','Net bps/signal','Net bps/origin'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.summary).map(([k,rows])=>{const v=rows.find(a=>a.horizon===horizon);const p=v?.diagnostics?.nonoverlap;return <tr key={k}><td>{k}</td><td>{v?.folds??0}/5</td><td>{num(v?.brier)}</td><td>{num(v?.baseline_brier)}</td><td>{v?.baseline_wins??'—'}</td><td>{v?.research_gate??'—'}</td><td>{p?.signals??'—'}</td><td>{pct(p?.directional_accuracy)}</td><td>{num(p?.mean_net_bps)}</td><td>{num(p?.mean_net_bps_per_origin)}</td></tr>})}</tbody></table></div>
+    <label>Diagnostic profile <select value={profile} onChange={v=>setProfile(v.target.value)}><option>ENHANCED</option><option>V1</option></select></label>
+    {d&&<><h4>Cost sensitivity · fixed non-overlapping signals</h4><table><thead><tr><th>Cost bps</th><th>Signals</th><th>Net bps/signal</th><th>Net bps/origin</th></tr></thead><tbody>{d.cost_sensitivity.map(v=><tr key={v.cost_bps}><td>{v.cost_bps}</td><td>{v.signals}</td><td>{num(v.mean_net_bps)}</td><td>{num(v.mean_net_bps_per_origin)}</td></tr>)}</tbody></table>
+    <h4>Side and market regime</h4><table><thead><tr><th>Group</th><th>Signals</th><th>Accuracy</th><th>Net bps/signal</th></tr></thead><tbody>{Object.entries({BUY:d.buy,SELL:d.sell,...d.regimes}).map(([k,v])=><tr key={k}><td>{k}</td><td>{v?.signals??0}</td><td>{pct(v?.directional_accuracy)}</td><td>{num(v?.mean_net_bps)}</td></tr>)}</tbody></table>
+    <h4>Approximate 95% block-bootstrap intervals</h4><table><thead><tr><th>Block days</th><th>Net bps/origin</th><th>Brier gap vs baseline</th><th>Blocks</th></tr></thead><tbody>{['1','5'].map(k=><tr key={k}><td>{k}</td><td>{interval(d.net_interval_by_block_days[k])}</td><td>{interval(d.brier_gap_interval_by_block_days[k])}</td><td>{d.net_interval_by_block_days[k].blocks}</td></tr>)}</tbody></table></>}
+    <small>{result.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -644,6 +683,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
   <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
   <KalmanWalkforward key={timeframe} timeframe={timeframe}/>
+  {timeframe==="M15"&&<KalmanWalkforwardV2/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
