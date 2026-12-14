@@ -156,6 +156,32 @@ function KalmanHistoricalReplay({timeframe}){
  </details>;
 }
 
+function KalmanOptimizer({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function run(){
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-optimizer?timeframe='+timeframe,{cache:'no-store',signal:AbortSignal.timeout(120000)});
+   if(!response.ok)throw Error('Optimizer API unavailable ('+response.status+')');
+   const data=await response.json();if(data.timeframe!==timeframe)throw Error('Invalid response');setResult(data);
+  }catch(e){setError(e.message||'Optimization failed')}finally{setBusy(false)}
+ }
+ const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Kalman parameter optimizer · {timeframe}</summary>
+  <div className="heading"><p>Research only · 24 candidate configurations · chronological validation · no live changes</p><button type="button" disabled={busy} onClick={run}>{busy?'Optimizing…':'Run optimizer'}</button></div>
+  {error&&<p role="alert">{error}</p>}
+  {result&&result.status!=='RESEARCH_ONLY'&&<p>{result.status} · {result.origins} eligible origins</p>}
+  {result?.winner&&<>
+   <p>{result.candidates} candidates · {result.bars} candles · final holdout starts {new Date(result.holdout_start*1000).toISOString()}</p>
+   <div className="cards">{[['Optimized MAE',fmt(result.winner.holdout_mae)],['Default MAE',fmt(result.default.holdout_mae)],['Last-price baseline MAE',fmt(result.baseline_mae)]].map(([label,value])=><div key={label} className="metric"><small>{label}</small><strong>{value}</strong></div>)}</div>
+   <p>{result.beats_baseline&&result.beats_default?'Candidate beat both price-error benchmarks on this holdout.':'Candidate did not beat both price-error benchmarks on this holdout.'} Live configuration unchanged.</p>
+   <p>Q: {result.winner.config.q.toExponential()} · R: {result.winner.config.r.toExponential()} · Window: {result.winner.config.window} · Damping: {result.winner.config.damping}</p>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Samples','Optimized accuracy','Default accuracy','Optimized MAE','Default MAE','Baseline MAE'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.winner.holdout.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{v.n}</td><td>{pct(v.accuracy)}</td><td>{pct(result.default.holdout[i].accuracy)}</td><td>{fmt(v.mae)}</td><td>{fmt(result.default.holdout[i].mae)}</td><td>{fmt(v.baseline_mae)}</td></tr>)}</tbody></table></div>
+   <small>Selection minimizes mean absolute price error across two chronological validation blocks. Final 20% is not used for selection. This is a retrospective research comparison, not a trading-profit test or proof of future performance.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const server=useKalmanServerStats(timeframe);
@@ -202,6 +228,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
   </details>
   <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
+  <KalmanOptimizer key={"optimizer-"+timeframe} timeframe={timeframe}/>
   <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {server?'Forecasts are recorded by the backend for all timeframes.':'Server performance unavailable; check worker and API.'} Historical replay is separate from live statistics. Calibrated uncertainty bands are not implemented yet.</small>
  </section>;
 }
