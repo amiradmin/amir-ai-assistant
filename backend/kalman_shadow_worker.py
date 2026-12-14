@@ -8,27 +8,30 @@ from assistant.kalman_shadow import train, predict
 from backend.kalman_analysis import annotate_bars, INTERVALS
 from backend.kalman_outlook import projection, utc
 from backend.kalman_outlook_schema import SHADOW_SCHEMA
+from backend.kalman_sessions import session_gap
+from assistant.kalman_sessions import adjacent
 
 def ensure_model(frame,step):
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if saved and saved[1].get("version")=="ridge-hybrid-v2" and time.time()-saved[0].timestamp()<21600:
+        if saved and saved[1].get("version")=="ridge-session-v3" and time.time()-saved[0].timestamp()<21600:
             return saved
         raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
             FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
             AND time<=clock_timestamp()-(%s*interval '1 second')
             ORDER BY time DESC LIMIT 20000""",(frame,step)).fetchall()
+        gap=session_gap(conn)
     bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
-    model=train(bars,step)
+    model=train(bars,step,gap)
     if model is None:
         logging.warning("Shadow %s: insufficient training data",frame)
         return saved
-    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")=="ridge-hybrid-v2":
+    if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")=="ridge-session-v3":
         return saved
     with connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(847199)")
         current=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if current and current[1].get("version")=="ridge-hybrid-v2" and current[1]["target_end"]>=model["target_end"]:
+        if current and current[1].get("version")=="ridge-session-v3" and current[1]["target_end"]>=model["target_end"]:
             return current
         if current:
             conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,current[0],Jsonb(current[1])))
@@ -43,22 +46,23 @@ def cycle(frame,step,saved):
     with connection() as conn:
         now=time.time()
         bars=fetch_bars(conn,"XAUUSD_l",frame,180)
+        gap=session_gap(conn) if saved and saved[1].get('version')=='ridge-session-v3' else None
         recent=[]
         for b in bars:
             if b["source"]!="ea_utc" or b["time"]+step>now:
                 recent=[]
                 continue
-            if recent and b["time"]-recent[-1]["time"]!=step:
+            if recent and not adjacent(recent[-1]["time"],b["time"],step,gap):
                 recent=[]
             recent.append(b)
         if saved and len(recent)>=40:
             created,model=saved
-            forecast=projection(annotate_bars(bars,frame,now=now),frame,now)
+            forecast=projection(annotate_bars(bars,frame,now=now,scheduled_gap=gap),frame,now,scheduled_gap=gap)
             if forecast:
                 origin,reference,original=forecast
                 # Same origin and reference; model must predate the forecast origin.
                 if created.timestamp()<=origin and model["target_end"]<=origin:
-                    prices=predict(model,recent,step)
+                    prices=predict(model,recent,step,gap)
                     if prices:
                         for h,(p,o) in enumerate(zip(prices,original),1):
                             conn.execute("""INSERT INTO kalman_shadow_v1(frame,origin,horizon,target,issued_at,model_created_at,reference,predicted,original)
