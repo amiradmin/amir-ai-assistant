@@ -326,6 +326,71 @@ function PaperJournal({action,candidate,eligible,frames,strategy}){
  </SignalDisclosure>;
 }
 
+
+const DECISION_ALERT_KEY='amir-decision-alerts-v1';
+function DecisionAlerts({action,rows,frames,newsHold}){
+ const [enabled,setEnabled]=useState(false),[native,setNative]=useState(false),[issue,setIssue]=useState('');
+ const [history,setHistory]=useState(()=>{try{const v=JSON.parse(localStorage.getItem(DECISION_ALERT_KEY)||'[]');return Array.isArray(v)?v:[]}catch{return []}});
+ const baseline=React.useRef(Date.now()/1000),previous=React.useRef(null);
+ const current=React.useRef(null);current.current={action,rows,frames,newsHold,enabled,native};
+ useEffect(()=>{
+ let stopped=false,busy=false;
+ async function check(){
+ if(busy||!current.current.enabled)return;busy=true;
+ try{
+ if(!navigator.locks){setIssue('Browser locking unavailable; alerts paused.');return}
+ await navigator.locks.request(DECISION_ALERT_KEY,()=>{
+ if(stopped||!current.current.enabled)return;
+ const s=current.current,now=Date.now()/1000,events=[];
+ const add=(id,title,body)=>events.push({id,title,body,at:now});
+ const active=s.rows.filter(({data:d})=>d?.setup?.id!=null&&Number.isFinite(d.setup.expires_at)&&d.setup.expires_at>now&&!d.data_issue&&d.alignment?.fresh===true&&d.alignment?.verified?.M15===true&&d.alignment?.verified?.H1===true);
+ const confirmed=active.filter(({data:d})=>d.status==='ENTRY_CONFIRMED'&&d.setup.direction===s.action);
+ if(['BUY','SELL'].includes(s.action)&&confirmed.length>=2){
+ for(const {provider,data:d} of confirmed)add('confirmed:'+provider+':'+d.setup.id,'Confirmed '+s.action+' decision','XAUUSD · '+LABELS[provider]+' · review the decision panel and live quote.');
+ }
+ if(s.action==='WAIT'&&!s.newsHold&&s.frames[0]?.regime!=='Unavailable'&&s.frames[0]?.regime!=='High volatility'&&Number.isFinite(s.frames[0]?.atr)&&s.frames[0].atr>0){
+ for(const {provider,data:d} of active){
+ const z=d.setup?.levels?.zone;
+ if(!['WAIT_FOR_RETEST','WAIT_FOR_CONFIRMATION','ENTRY_CONFIRMED'].includes(d.status)||!Array.isArray(z)||z.length!==2||![...z,d.price].every(Number.isFinite)||z[0]>z[1])continue;
+ const distance=Math.max(z[0]-d.price,d.price-z[1],0);
+ if(distance<=.25*s.frames[0].atr)add('near:'+provider+':'+d.setup.id,'Entry zone watch — not confirmed','XAUUSD · '+LABELS[provider]+' · '+d.setup.direction+' · distance '+fmt(distance));
+ }
+ }
+ const prior=previous.current;
+ if(prior&&prior.action!=='WAIT'&&s.action==='WAIT')add('lost:'+prior.key+':'+prior.since,'Decision no longer confirmed','XAUUSD · previous '+prior.action+' decision returned to WAIT. Check current blockers.');
+ const key=confirmed.map(x=>x.provider+':'+x.data.setup.id).sort().join('|');
+ previous.current={action:s.action,key,since:prior?.key===key&&prior.action===s.action?prior.since:now};
+ const paper=JSON.parse(localStorage.getItem(PAPER_KEY)||'[]');
+ if(Array.isArray(paper))for(const t of paper){
+ if(t.status==='CLOSED'&&Number.isFinite(t.closedAt)&&t.closedAt>=baseline.current&&Number.isFinite(t.net))add('paper:'+t.id,'Paper trade closed',t.direction+' · '+t.reason+' · simulated P/L '+fmt(t.net)+' USD');
+ }
+ let saved=JSON.parse(localStorage.getItem(DECISION_ALERT_KEY)||'[]');if(!Array.isArray(saved))throw Error();
+ const seen=new Set(saved.map(e=>e.id)),fresh=events.filter(e=>{if(seen.has(e.id))return false;seen.add(e.id);return true});
+ // Merge confirmed provider notices into one visible notification per poll.
+ saved=[...fresh,...saved].slice(0,1000);localStorage.setItem(DECISION_ALERT_KEY,JSON.stringify(saved));setHistory(saved);setIssue('');
+ if(s.native&&typeof Notification!=='undefined'&&Notification.permission==='granted'){
+ const confirmedFresh=fresh.filter(e=>e.id.startsWith('confirmed:'));
+ const notices=[...fresh.filter(e=>!e.id.startsWith('confirmed:')),...(confirmedFresh.length?[{...confirmedFresh[0],body:'XAUUSD · confirmed provider agreement. Review current decision and live quote.'}]:[])];
+ for(const e of notices){try{new Notification(e.title,{body:e.body,tag:e.id})}catch{setIssue('Desktop notification unavailable; see alert history.')}}
+ }
+ });
+ }catch{if(!stopped)setIssue('Alert storage unavailable; paused.')}finally{busy=false}
+ }
+ const timer=setInterval(check,5000);return()=>{stopped=true;clearInterval(timer)};
+ },[]);
+ async function enableNative(){
+ if(typeof Notification==='undefined'){setIssue('Desktop notifications unsupported.');return}
+ try{const permission=await Notification.requestPermission();setNative(permission==='granted');if(permission!=='granted')setIssue('Desktop permission not granted; in-page alerts still available.')}catch{setIssue('Desktop permission unavailable.')}
+ }
+ return <SignalDisclosure title="Intelligent trading alerts" storageKey="decision/alerts" defaultOpen={true} summary={enabled?'Monitoring':'Disabled'}>
+ <div className="manual-buttons"><button aria-pressed={enabled} onClick={()=>{if(!enabled){baseline.current=Date.now()/1000;previous.current=null}setEnabled(v=>!v)}}>{enabled?'Disable alerts':'Enable alerts'}</button>
+ <button onClick={()=>native?setNative(false):enableNative()} aria-pressed={native}>{native?'Disable desktop notifications':'Enable desktop notifications'}</button></div>
+ <p role="status">{issue||(enabled?'Checking current decision every 5 seconds.':'Alerts disabled; saved history remains visible.')}</p>
+ <table><thead><tr><th>Observed UTC</th><th>Event</th><th>Details</th></tr></thead><tbody>{history.slice(0,20).map(e=><tr key={e.id}><td>{new Date(e.at*1000).toISOString()}</td><td>{e.title}</td><td>{e.body}</td></tr>)}</tbody></table>
+ <small>Opt-in each page visit. Alerts run only while AI Signals is open; browser throttling may delay them. Entry-zone watch uses 0.25 M15 ATR and is not an entry signal. Duplicate IDs retained for the last 1000 events locally. Returning to WAIT is not necessarily setup invalidation. Paper results are simulated. No orders are placed.</small>
+ </SignalDisclosure>;
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -379,6 +444,7 @@ function SignalDecision({monitors,calendar}) {
  {v.samples<30&&<small>Exploratory: fewer than 30 held-out windows.</small>}</>}</div>)}
  <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
+ <DecisionAlerts action={action} rows={rows} frames={frames} newsHold={newsHold}/>
  <PaperJournal action={action} candidate={candidate} eligible={eligible} frames={frames} strategy={strategy}/>
  <TradingReplay/>
  <small>Equal provider setup votes remain the entry gate. Weighted numerical outlook is not yet a trade gate. No orders are submitted by this panel.</small>
