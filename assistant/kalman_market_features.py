@@ -10,16 +10,16 @@ def ema(x,n):
         value+=(2/(n+1))*(v-value)
     return value
 
-def groups(history,step):
+def groups_with_reason(history,step):
     if len(history)<51:
-        return None
+        return None, 'INSUFFICIENT_HISTORY'
     bars=history[-180:]
     try:
         o,h,l,c,v=np.array([[b[k] for k in ("open","high","low","close","volume")] for b in bars],dtype=float).T
     except (KeyError,ValueError,TypeError):
-        return None
+        return None, 'MISSING_OR_NONNUMERIC_OHLCV'
     if not np.isfinite([o,h,l,c,v]).all() or np.any(l<=0) or np.any(h<np.maximum(o,c)) or np.any(l>np.minimum(o,c)) or np.any(v<0):
-        return None
+        return None, 'INVALID_OHLCV'
     ref=c[-1]
     d=np.diff(c)
     tr=np.maximum(h[1:]-l[1:],np.maximum(abs(h[1:]-c[:-1]),abs(l[1:]-c[:-1])))
@@ -53,4 +53,7 @@ def groups(history,step):
       "time":np.array([np.sin(2*np.pi*hour/24),np.cos(2*np.pi*hour/24),
           np.sin(2*np.pi*ts.weekday()/7),np.cos(2*np.pi*ts.weekday()/7)])
     }
-    return result if all(np.isfinite(a).all() for a in result.values()) else None
+    return (result, None) if all(np.isfinite(a).all() for a in result.values()) else (None, 'NONFINITE_FEATURES')
+
+def groups(history,step):
+    return groups_with_reason(history,step)[0]
