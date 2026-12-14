@@ -14,6 +14,10 @@ SHADOW_SCHEMA = """
 CREATE TABLE IF NOT EXISTS kalman_shadow_models (
  frame TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), payload JSONB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kalman_shadow_model_versions (
+ frame TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, payload JSONB NOT NULL,
+ PRIMARY KEY(frame,created_at)
+);
 CREATE TABLE IF NOT EXISTS kalman_shadow_v1 (
  frame TEXT NOT NULL, origin TIMESTAMPTZ NOT NULL, horizon INTEGER NOT NULL CHECK(horizon BETWEEN 1 AND 5),
  target TIMESTAMPTZ NOT NULL, issued_at TIMESTAMPTZ NOT NULL, model_created_at TIMESTAMPTZ NOT NULL,
