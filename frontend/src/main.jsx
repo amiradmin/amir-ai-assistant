@@ -238,6 +238,8 @@ function KalmanShadowPerformance({timeframe,result,error}){
 
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
+ const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
+ const selectMode=m=>{setMode(m);try{localStorage.setItem('kalman-chart-model',m)}catch{}};
  const server=useKalmanServerStats(timeframe);
  const shadow=useKalmanShadow(timeframe);
  const frame=kalmanFrameSummary(bars,timeframe,Date.now()/1000),k=frame.k,last=frame.last;
@@ -245,6 +247,13 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const valid=frame.status==='Ready'&&k.filtered_price>0&&Number.isFinite(last.close)&&last.close>0;
  const projected=valid?Array.from({length:6},(_,i)=>k.filtered_price*(1+i*k.slope_bps_per_bar/10000)):[];
  const usable=valid&&projected.every(p=>Number.isFinite(p)&&p>0);
+ const rows=shadow.result?.latest??[],now=Date.now()/1000,origin=last?.time+step;
+ const epoch=v=>Date.parse(v)/1000;
+ const modelCreated=epoch(shadow.result?.model?.created_at);
+ const ridgeReady=last?.source==='ea_utc'&&Number.isFinite(last.close)&&last.close>0&&origin<=now&&now<origin+step&&rows.length===5&&Number.isFinite(modelCreated)&&rows.every((r,i)=>r.horizon===i+1&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.model_created_at)===modelCreated&&epoch(r.issued_at)>=Math.max(origin,modelCreated)&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&Number.isFinite(r.predicted)&&r.predicted>0);
+ const ridge=ridgeReady?[last.close,...rows.map(r=>r.predicted)]:[];
+ const showOriginal=mode!=='optimized'&&usable,showRidge=mode!=='original'&&ridgeReady;
+ const ridgeStatus=shadow.error?'Shadow API unavailable':!shadow.result?'Loading shadow forecasts':!shadow.result.model?'No trained Ridge model':!rows.length?'Waiting for recorded Ridge forecast':'No current matching Ridge forecast';
  const stats=Array.from({length:5},(_,i)=>{
   const v=server?.stats?.[i],d=usable?Math.sign(projected[i+1]-last.close):0,g=v?.directions?.[String(d)];
   return {n:v?.n??0,accuracy:v?.accuracy??null,mape:v?.mape??null,probability:g?.probability??null,probabilityN:g?.samples??0};
@@ -252,7 +261,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const fifth=stats[4],direction=usable?Math.sign(projected[5]-last.close):0;
  const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
 
- const values=[...history.map(b=>b.close),...(usable?projected:[])];
+ const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[])];
  const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
  const pad=Math.max((hi-lo)*.12,hi*.00005,.01);
  const y=p=>22+(hi+pad-p)/(hi-lo+2*pad)*142;
@@ -261,10 +270,12 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const color=frame.trend==='Bullish'?'#20c997':frame.trend==='Bearish'?'#f05268':'#e5b844';
  return <section className="panel" style={{width:'100%',maxWidth:'none',boxSizing:'border-box'}}>
   <div className="tabs" aria-label="Forecast timeframe" style={{marginBottom:16,flexWrap:'wrap'}}>{Object.keys(KALMAN_FRAMES).map(t=><button type="button" key={t} className={timeframe===t?'active':''} aria-pressed={timeframe===t} onClick={()=>onSelect(t)}>{t}</button>)}</div>
-  <div className="heading"><h2>{timeframe} price outlook</h2><strong style={{color}}>{usable?frame.trend+' · '+fmt(frame.score):frame.status}</strong></div>
+  <div className="heading"><h2>{timeframe} price outlook</h2><strong style={{color}}>{mode==='optimized'?(ridgeReady?'Ridge · shadow only':ridgeStatus):(usable?frame.trend+' · '+fmt(frame.score):frame.status)}</strong></div>
+  <div className="tabs" aria-label="Forecast model" style={{marginBottom:12,flexWrap:'wrap'}}>{[['original','Original'],['optimized','Optimized'],['compare','Compare']].map(([m,label])=><button type="button" key={m} className={mode===m?'active':''} aria-pressed={mode===m} onClick={()=>selectMode(m)}>{label}</button>)}</div>
+  {mode!=='original'&&<small style={{display:'block',marginBottom:10}}>Optimized Ridge · shadow research only. {ridgeReady?'Current recorded forecast · '+rows[0].origin:ridgeStatus+'. No stale prediction is plotted.'}</small>}
   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12,margin:'12px 0'}}>
-   <div className="metric"><small>+5 direction probability · {direction>0?'Up':direction<0?'Down':'No directional forecast'}</small><strong>{usable&&fifth.probability!==null?pct(fifth.probability):'Not calibrated'}</strong><small>{fifth.probabilityN} comparable completed forecasts · minimum 30</small></div>
-   <div className="metric"><small>+5 live directional accuracy</small><strong>{pct(fifth.accuracy)}</strong><small>{fifth.n} completed forecasts · server-recorded</small></div>
+   <div className="metric"><small>Original +5 direction probability · {direction>0?'Up':direction<0?'Down':'No directional forecast'}</small><strong>{usable&&fifth.probability!==null?pct(fifth.probability):'Not calibrated'}</strong><small>{fifth.probabilityN} comparable completed forecasts · minimum 30</small></div>
+   <div className="metric"><small>Original +5 live directional accuracy</small><strong>{pct(fifth.accuracy)}</strong><small>{fifth.n} completed forecasts · server-recorded</small></div>
    <div className="metric"><small>+5 historical holdout · paired Kalman</small><strong>{pct(shadow.result?.historical?.[4]?.original_accuracy)}</strong><small>{shadow.result?.historical?.[4]?.n??0} retrospective samples</small></div>
    <div className="metric"><small>+5 historical holdout · Ridge challenger</small><strong>{pct(shadow.result?.historical?.[4]?.ridge_accuracy)}</strong><small>{shadow.result?.historical?.[4]?.n??0} retrospective samples</small></div>
   </div>
@@ -272,15 +283,23 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    {[0,1,2].map(i=>{const p=hi+pad-(hi-lo+2*pad)*i/2;return <g key={i}><line x1="12" x2="430" y1={y(p)} y2={y(p)} stroke="#354154" strokeDasharray="3 5"/><text x="443" y={y(p)+4} fill="#8996a9" fontSize="11">{fmt(p)}</text></g>})}
    <polyline points={history.map((b,i)=>x(i)+','+y(b.close)).join(' ')} fill="none" stroke="#76a5ef" strokeWidth="2.4" strokeLinejoin="round"/>
    <line x1={split} x2={split} y1="8" y2="177" stroke="#8996a9" strokeDasharray="5 5"/>
-   {usable&&<>
+   {showOriginal&&<>
     <line x1={split} x2={split+dx*5} y1={y(projected[0])} y2={y(projected[5])} stroke={color} strokeWidth="1.5" strokeDasharray="5 4"/>
-    {projected.slice(1).map((p,i)=><g key={i}><title>Forecast candle {i+1} · close {fmt(p)}</title><rect x={split+(i+.5)*dx-6} y={Math.min(y(projected[i]),y(p))} width="12" height={Math.max(2,Math.abs(y(projected[i])-y(p)))} fill={color} fillOpacity=".42" stroke={color}/></g>)}
+    {projected.slice(1).map((p,i)=><g key={i}><title>Forecast candle {i+1} · close {fmt(p)}</title><rect x={split+(i+.5)*dx-6} y={Math.min(y(projected[i]),y(p))} width={mode==='compare'?6:12} height={Math.max(2,Math.abs(y(projected[i])-y(p)))} fill={color} fillOpacity=".42" stroke={color}/></g>)}
     <circle cx={split+dx*5} cy={y(projected[5])} r="3" fill={color}/>
+   </>}
+   {showRidge&&<>
+    <polyline points={ridge.map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke="#20c997" strokeWidth="1.6" strokeDasharray="3 3"/>
+    {ridge.slice(1).map((p,i)=><g key={'ridge-'+i}><title>Ridge +{i+1} · close {fmt(p)}</title><rect x={split+(i+.5)*dx-(mode==='compare'?0:6)} y={Math.min(y(ridge[i]),y(p))} width={mode==='compare'?6:12} height={Math.max(2,Math.abs(y(ridge[i])-y(p)))} fill="#20c997" fillOpacity=".42" stroke="#20c997"/></g>)}
+    <circle cx={split+dx*5} cy={y(ridge[5])} r="3" fill="#20c997"/>
    </>}
    <text x="12" y="195" fill="#8996a9" fontSize="12">Past closed prices</text><text x="430" y="195" textAnchor="end" fill="#8996a9" fontSize="12">+{step*horizon/60} min</text>
   </svg>:<div className="empty">Waiting for closed candles</div>}
-  {usable?<div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{projected.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div>:<p>Forecast unavailable · {frame.status}</p>}
-  <details style={{marginTop:14}}><summary>Forecast performance · candles 1–5</summary>
+  {showOriginal&&<><small style={{color}}>Original Kalman</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{projected.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
+  {showRidge&&<><small style={{color:'#20c997'}}>Optimized Ridge · shadow</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{ridge.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
+  {mode!=='optimized'&&!usable&&<p>Original forecast unavailable · {frame.status}</p>}
+  {mode!=='original'&&!ridgeReady&&<p>Optimized forecast unavailable · {ridgeStatus}</p>}
+  <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
   </details>
