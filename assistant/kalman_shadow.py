@@ -9,6 +9,24 @@ from assistant.kalman_learning import examples, extract_features, feature_profil
 def features(history,step,scheduled_gap=None,adaptive=False,short_m15=False):
     return extract_features(history,step,scheduled_gap,adaptive,short_m15)
 
+INTERVAL_VERSION = 2
+
+def volatility_scale(x,step):
+    # The longest existing volatility feature (bps) is computed from past closes.
+    # Same feature vector and window at training and issuance.
+    return np.maximum(1e-6,np.asarray(x)[..., -1]/10000)
+
+def interval_bounds(model,history,step,prices,scheduled_gap=None):
+    u=model.get("uncertainty") or {}
+    multipliers=np.asarray(u.get("volatility_multiplier",[]),dtype=float)
+    if multipliers.shape!=(5,) or not np.isfinite(multipliers).all():
+        return [(None,None)]*5
+    x=features(history,step,scheduled_gap,adaptive=model.get("version") in ("ridge-adaptive-v4","ridge-m15-v5"),short_m15=model.get("version")=="ridge-m15-v5")
+    if x is None:
+        return [(None,None)]*5
+    radius=multipliers*volatility_scale(x,step)
+    return [(float(p*np.exp(-q)),float(p*np.exp(q))) if np.isfinite(q) and 0<=q<10 else (None,None) for p,q in zip(prices,radius)]
+
 def model_version(step):
     return 'ridge-m15-v5' if step==900 else 'ridge-adaptive-v4'
 
@@ -56,8 +74,17 @@ def train(bars,step,scheduled_gap=None):
         radius=np.sort(errors,axis=0)[rank]
         test_prediction=prices(interval_model,interval_test)
         coverage=np.mean(np.abs(np.log(actual[interval_test]/test_prediction))<=radius,axis=0)
+        scale=volatility_scale(x,step)
+        normalized=errors/scale[calibration,None]
+        multiplier=np.sort(normalized,axis=0)[rank]
+        scaled_radius=scale[interval_test,None]*multiplier
+        test_errors=np.abs(np.log(actual[interval_test]/test_prediction))
         uncertainty={"nominal":0.8,"method":"historical absolute log error; exploratory transfer to refitted model",
-                     "radius":radius.tolist(),"calibration_n":int(calibration.sum()),"test_n":int(interval_test.sum()),
+                     "radius":radius.tolist(),"volatility_multiplier":multiplier.tolist(),
+                     "volatility_window":feature_profile(step,True)[2][-1],
+                     "volatility_holdout_coverage":np.mean(test_errors<=scaled_radius,axis=0).tolist(),
+                     "static_mean_width":np.mean(test_prediction*(np.exp(radius)-np.exp(-radius)),axis=0).tolist(),
+                     "volatility_mean_width":np.mean(test_prediction*(np.exp(scaled_radius)-np.exp(-scaled_radius)),axis=0).tolist(),"calibration_n":int(calibration.sum()),"test_n":int(interval_test.sum()),
                      "holdout_coverage":coverage.tolist(),"holdout_start":int(ctest)}
     prediction=prices(fitted(fit,days),test)
     truth=actual[test]
@@ -77,7 +104,7 @@ def train(bars,step,scheduled_gap=None):
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
             "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
             "feature_minimum":feature_profile(step,True)[0],"warmup":feature_profile(step,True)[1],"feature_windows":list(feature_profile(step,True)[2]),"half_life_days":days,"historical":historical,"holdout_start":int(c2),
-            "uncertainty":uncertainty,"historical_note":"Retrospective holdout before full-data refit; not live performance"}
+            "interval_version":INTERVAL_VERSION,"uncertainty":uncertainty,"historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
 def predict(model,history,step,scheduled_gap=None):
     x=features(history,step,scheduled_gap,adaptive=model.get('version') in ('ridge-adaptive-v4','ridge-m15-v5'),short_m15=model.get('version')=='ridge-m15-v5')
