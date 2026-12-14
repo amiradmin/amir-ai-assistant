@@ -10,23 +10,51 @@ from backend.kalman_outlook import projection, utc
 from backend.kalman_outlook_schema import SHADOW_SCHEMA
 from backend.kalman_sessions import session_gap
 from assistant.kalman_sessions import adjacent
-from assistant.kalman_learning import feature_profile, examples
+from assistant.kalman_learning import feature_profile, examples, eligible_windows
 from assistant.kalman import estimate_trend
 
 def ensure_model(frame,step):
     with connection() as conn:
         saved=conn.execute("SELECT created_at,payload FROM kalman_shadow_models WHERE frame=%s",(frame,)).fetchone()
-        if saved and saved[1].get("version")==model_version(step) and time.time()-saved[0].timestamp()<21600:
-            return saved
         raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
             FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
             AND time<=clock_timestamp()-(%s*interval '1 second')
             ORDER BY time DESC LIMIT 20000""",(frame,step)).fetchall()
         gap=session_gap(conn)
     bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
-    model=train(bars,step,gap)
+    cutoff=saved[1]["target_end"] if saved else 0
+    eligible=0
+    new_eligible=0
+    live_eligible=0
+    for history,future in eligible_windows(bars,step,gap,adaptive=True,short_m15=True):
+        eligible+=1
+        if future[-1]["source"]=="ea_utc":
+            live_eligible+=1
+        if future[-1]["time"]+step>cutoff:
+            new_eligible+=1
+    age=time.time()-saved[0].timestamp() if saved else None
+    current=bool(saved and saved[1].get("version")==model_version(step))
+    due=not current or (new_eligible>0 and (age>=21600 or (age>=1800 and new_eligible>=30)))
+    status={"eligible":eligible,"live_eligible":live_eligible,"new_eligible":new_eligible if saved else None,
+            "closed_candles":len(bars),"live_closed_candles":sum(b["source"]=="ea_utc" for b in bars),
+            "minimum_new":30,"minimum_age_seconds":1800,"scheduled_seconds":21600,
+            "status":"TRAINING" if due and eligible>=500 else "INSUFFICIENT_DATA" if eligible<500 else "MONITORING"}
+    def publish(state):
+        with connection() as conn:
+            conn.execute("""INSERT INTO kalman_learning_monitor(frame,checked_at,payload)
+              VALUES(%s,clock_timestamp(),%s) ON CONFLICT(frame) DO UPDATE
+              SET checked_at=clock_timestamp(),payload=EXCLUDED.payload""",(frame,Jsonb(dict(status,status=state))))
+    publish(status["status"])
+    if not due or eligible<500:
+        return saved
+    try:
+        model=train(bars,step,gap)
+    except Exception:
+        publish("TRAINING_FAILED")
+        raise
     if model is None:
-        logging.warning("Shadow %s: insufficient training data; %s eligible origins from %s candles",frame,sum(1 for _ in examples(bars,step,gap,adaptive=True,short_m15=True)),len(bars))
+        publish("INSUFFICIENT_SPLITS")
+        logging.warning("Shadow %s: insufficient training splits; %s eligible origins",frame,eligible)
         return saved
     if saved and model["target_end"]<=saved[1]["target_end"] and saved[1].get("version")==model_version(step):
         return saved
@@ -41,6 +69,8 @@ def ensure_model(frame,step):
             ON CONFLICT(frame) DO UPDATE SET created_at=clock_timestamp(),payload=EXCLUDED.payload
             RETURNING created_at,payload""",(frame,Jsonb(model))).fetchone()
         conn.execute("INSERT INTO kalman_shadow_model_versions VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(frame,saved[0],Jsonb(saved[1])))
+    status["new_eligible"]=0
+    publish("TRAINED")
     logging.info("Shadow %s trained on %s origins",frame,model["samples"])
     return saved
 
@@ -105,7 +135,7 @@ def main():
                     saved=future.result()
                     if saved:
                         models[frame]=saved
-                if frame not in pending and time.monotonic()-attempted.get(frame,-21600)>=(21600 if frame in models else 3600):
+                if frame not in pending and time.monotonic()-attempted.get(frame,-21600)>=300:
                     attempted[frame]=time.monotonic()
                     pending[frame]=pool.submit(ensure_model,frame,step)
                 cycle(frame,step,models.get(frame))
