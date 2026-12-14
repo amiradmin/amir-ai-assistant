@@ -118,3 +118,6 @@ urlpatterns += [path("kalman-directional/v2",directional_v2)]
 
 from .kalman_directional import ensemble_research
 urlpatterns += [path("kalman-ensemble",ensemble_research)]
+
+from .kalman_directional import feature_selection
+urlpatterns += [path("kalman-feature-selection",feature_selection)]
