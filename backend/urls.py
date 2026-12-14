@@ -133,3 +133,6 @@ urlpatterns += [path("kalman-qlearning",sequential_research)]
 
 from .kalman_bandit import dqn_research
 urlpatterns += [path("kalman-dqn",dqn_research)]
+
+from .kalman_bandit import dqn_v4_research
+urlpatterns += [path("kalman-dqn/v4",dqn_v4_research)]
