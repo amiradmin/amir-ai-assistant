@@ -3,7 +3,7 @@ from math import isfinite, sqrt
 
 
 def estimate_trend(bars, interval_seconds, *, process_variance=1e-8,
-                   measurement_variance=1e-6, warmup=20):
+                   measurement_variance=1e-6, warmup=20, scheduled_gap=None):
     """Return one estimate per bar; timestamps are UTC epoch seconds.
 
     Variances are in log-price units. Reset on gaps; reject unordered bars.
@@ -25,12 +25,17 @@ def estimate_trend(bars, interval_seconds, *, process_variance=1e-8,
         if previous is not None and t <= previous:
             raise ValueError("Candles must be strictly chronological")
         z = log(close)
-        if previous is None or t - previous != interval_seconds:
+        bridged = previous is not None and t-previous!=interval_seconds and scheduled_gap is not None and scheduled_gap(previous,t,interval_seconds)
+        if previous is None or (t - previous != interval_seconds and not bridged):
             level, slope = z, 0.0
             a, b, d = r, 0.0, r
             count = 1
             innovation = 0.0
         else:
+            if bridged:
+                # Preserve observed-bar state, inflate uncertainty at reopening.
+                a += r * 4
+                d += r
             level += slope
             # F P F' + Q, with integrated white acceleration noise.
             ap, bp, dp = a + 2*b + d + q/3, b + d + q/2, d + q
