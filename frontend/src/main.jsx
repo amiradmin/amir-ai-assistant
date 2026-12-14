@@ -99,6 +99,71 @@ function usePageRoute() {
 }
 
 
+const KALMAN_FRAMES={M1:60,M5:300,M15:900,H1:3600,H4:14400};
+function kalmanFrameSummary(bars,tf,now){
+ const step=KALMAN_FRAMES[tf],last=bars.at(-1),k=last?.kalman;
+ let status='Ready';
+ if(!last||!Number.isFinite(last.time))status='Unavailable';
+ else if(last.time+step>now)status='Unclosed / future';
+ else if(now-last.time-step>2*step)status='Stale';
+ else if(last.source!=='ea_utc')status='Research source';
+ else if(!k?.ready)status='Warming up';
+ else if(![k.trend_score,k.slope_bps_per_bar,k.slope_std_bps,k.filtered_price].every(Number.isFinite)||k.slope_std_bps<=0)status='Invalid estimate';
+ else {
+  const recent=bars.slice(-20);
+  if(recent.length!==20||recent.some((b,i)=>b.source!=='ea_utc'||!Number.isFinite(b.time)||(i>0&&b.time-recent[i-1].time!==step)))status='Data gap / unverified';
+ }
+ const score=k?.ready?k.trend_score:null;
+ const trend=status!=='Ready'?'Unavailable':score>=1?'Bullish':score<=-1?'Bearish':'Flat';
+ return {tf,status,trend,score,k,last};
+}
+function KalmanMultiFrame({tf,onSelect}){
+ const [snapshot,setSnapshot]=useState(null);
+ useEffect(()=>{
+  const controller=new AbortController();let busy=false;
+  async function refresh(){
+   if(busy)return;busy=true;
+   try{
+    const frames=await Promise.all(Object.keys(KALMAN_FRAMES).map(async frame=>{
+     try{
+      const response=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+frame+'&limit=100&kalman=1',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+      if(!response.ok)return [];
+      const data=await response.json();return Array.isArray(data.bars)?data.bars:[];
+     }catch{return []}
+    }));
+    if(!controller.signal.aborted)setSnapshot({frames,at:Date.now()});
+   }finally{busy=false}
+  }
+  refresh();const timer=setInterval(refresh,15000);
+  return()=>{controller.abort();clearInterval(timer)};
+ },[]);
+ const rows=Object.keys(KALMAN_FRAMES).map((frame,i)=>kalmanFrameSummary(snapshot?.frames[i]??[],frame,Date.now()/1000));
+ const count=trend=>rows.filter(r=>r.trend===trend).length;
+ const ready=rows.filter(r=>r.status==='Ready').length,bull=count('Bullish'),bear=count('Bearish');
+ const m5=rows.find(r=>r.tf==='M5'),m15=rows.find(r=>r.tf==='M15'),m1=rows.find(r=>r.tf==='M1');
+ const bias=m5.trend===m15.trend&&['Bullish','Bearish'].includes(m15.trend)?m15.trend:'No aligned bias';
+ const timing=bias===m1.trend?'M1 direction aligned; entry rules not implemented.':'Waiting for M1 directional alignment.';
+ return <section className="panel" style={{marginBottom:16}}>
+  <div className="heading"><div><h2>Multi-Timeframe Kalman Intelligence</h2><p>XAUUSD · Select a timeframe to update the chart</p></div><small>{snapshot?'Refreshed '+new Date(snapshot.at).toISOString().slice(11,19)+' UTC':'Loading…'}</small></div>
+  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(175px,1fr))',gap:12}}>
+   {rows.map(r=><button type="button" key={r.tf} aria-pressed={tf===r.tf} onClick={()=>onSelect(r.tf)} style={{textAlign:'left',padding:14,border:tf===r.tf?'1px solid #3c8aff':'1px solid #354154',borderRadius:8,background:tf===r.tf?'rgba(60,138,255,.12)':'transparent',color:'inherit'}}>
+    <strong>{r.tf}</strong><p className={r.trend==='Bullish'?'green':r.trend==='Bearish'?'red':''}>{snapshot?r.trend:'Loading…'}</p>
+    <div style={{fontSize:24,fontWeight:700}}>{fmt(r.score)}</div><small>Trend score</small>
+    <div style={{height:5,background:'#354154',borderRadius:4,margin:'8px 0'}}><div style={{height:5,borderRadius:4,width:r.status==='Ready'?Math.min(100,Math.abs(r.score)/3*100)+'%':'0%',background:r.trend==='Bullish'?'#20c997':r.trend==='Bearish'?'#f05268':'#8996a9'}}/></div>
+    <small style={{display:'block'}}>Slope: {fmt(r.k?.slope_bps_per_bar)} bps/bar</small><small style={{display:'block'}}>Uncertainty: {fmt(r.k?.slope_std_bps)} bps/bar</small>
+    <small style={{display:'block'}}>Filtered: {fmt(r.k?.filtered_price)}</small><small style={{display:'block',marginTop:8}} className={r.status==='Ready'?'green':''}>{snapshot?r.status:'Loading…'}</small>
+    <small style={{display:'block'}}>{Number.isFinite(r.last?.time)?new Date(r.last.time*1000).toISOString().slice(0,16).replace('T',' ')+' UTC':'—'}</small>
+   </button>)}
+  </div>
+  <div className="cards" style={{marginTop:16}}>
+   <div className="metric"><small>Overall bias · M15 + M5</small><strong className={bias==='Bullish'?'green':bias==='Bearish'?'red':''}>{bias}</strong></div>
+   <div className="metric"><small>Timeframe alignment</small><strong>{bull} bullish / {bear} bearish</strong><small>{count('Flat')} flat · {ready}/5 ready</small></div>
+   <div className="metric"><small>Entry status</small><strong>WAIT</strong><small>{bias==='No aligned bias'?'M15 and M5 must agree.':timing}</small></div>
+  </div>
+  <small>Experimental thresholds: score ≥ +1 bullish, ≤ −1 bearish, otherwise flat. Only recent, consecutive, verified closed candles count toward alignment. H1/H4 are context; M1 is timing. No trade-entry signal or order execution.</small>
+ </section>;
+}
+
 const DECISION_FRAMES={M15:900,H1:3600,H4:14400};
 function useDecisionEvidence(){
  const [evidence,setEvidence]=useState({bars:{},forecasts:null});
@@ -647,6 +712,7 @@ function App(){
  {page==='Markets'&&table}
  {page==='Terminal'&&<div className="split">{chart}<section className="panel"><h2>Manual Trade Planner</h2><p>Planning only · no orders</p><div className="tabs">{['BUY','SELL'].map(s=><button key={s} className={side===s?'active':''} onClick={()=>setSide(s)}>{s}</button>)}</div>{[['Entry',entry,setEntry],['Stop loss',stop,setStop],['Target',target,setTarget]].map(([l,v,s])=><label key={l}>{l}<input type="number" step="any" value={v} onChange={e=>s(e.target.value)}/></label>)}<p>Reward / risk: {+entry>0&&+stop>0&&+target>0&&(side==='BUY'?+stop<+entry&&+target>+entry:+stop>+entry&&+target<+entry)?fmt(Math.abs((target-entry)/(entry-stop))):'—'}</p><small>No broker execution.</small></section></div>}
  {page==='Kalman Filter'&&<>
+ <KalmanMultiFrame tf={tf} onSelect={setTf}/>
  <section className="panel"><div className="heading"><div><h2>Kalman trend intelligence</h2><p>XAUUSD · Closed-candle research · Manual decision support</p></div><span className="pill">{tf}</span></div><div className="cards">{[['Trend',last?.kalman?.ready?last.kalman.trend:'—'],['Last close',fmt(last?.close)],['Filtered price',last?.kalman?.ready?fmt(last.kalman.filtered_price):'—']].map(([label,value])=><div className="metric" key={label}><small>{label}</small><strong>{value}</strong></div>)}</div><small>Research only. No validated position-entry strategy or broker execution.</small></section>
  <section className="panel" id="kalman-chart" style={{scrollMarginTop: "100px"}}>
   <SignalDisclosure title="Kalman Filter · XAUUSD" summary={tf+" · "+(last?.kalman?.ready?last.kalman.trend:status)} storageKey="kalman-section" anchor="kalman-chart" defaultOpen={true}>
