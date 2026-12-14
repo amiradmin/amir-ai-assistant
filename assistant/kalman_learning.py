@@ -30,7 +30,7 @@ def extract_features(history,step,scheduled_gap=None,adaptive=False,short_m15=Fa
         x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
     return np.array(x)
 
-def examples(bars, step, scheduled_gap=None, adaptive=False):
+def examples(bars, step, scheduled_gap=None, adaptive=False, short_m15=False):
     from assistant.kalman_sessions import adjacent
     minimum=feature_profile(step,short_m15)[0] if adaptive else 40
     segment=[]
