@@ -132,6 +132,35 @@ function forecastEvidence(data,tf,now){
  return {trend:usable?(l.prediction>l.reference?'BUY':l.prediction<l.reference?'SELL':'Neutral'):'Unavailable',samples:row?.samples,mae:row?.mae,baseline:row?.baseline_mae};
 }
 
+
+const WEIGHT_MODELS=['gemini','groq','cloudflare','ridge','lightgbm','xgboost','lstm','gru','arima','kalman'];
+function weightedOutlook(data,tf,now){
+ const models=data?.frames?.[tf]??{},step=DECISION_FRAMES[tf]*1000;
+ const candidates=WEIGHT_MODELS.flatMap(name=>{
+  const row=models[name],l=row?.latest,origin=Date.parse(l?.origin),target=Date.parse(l?.target);
+  if(!Number.isFinite(origin)||origin>now*1000||target<=now*1000||target-origin!==step||![l?.reference,l?.prediction].every(Number.isFinite)||l.reference<=0)return [];
+  const history=new Map();
+  for(const p of Array.isArray(row.series)?row.series:[]){
+   const t=Date.parse(p.target_at);
+   if(Number.isFinite(t)&&t<=origin&&t>=origin-90*86400000&&[p.actual_close,p.predicted_close].every(Number.isFinite))history.set(t,p);
+  }
+  return [{name,origin,target,reference:l.reference,prediction:l.prediction,history}];
+ });
+ const newest=Math.max(...candidates.map(m=>m.origin));
+ const aligned=candidates.filter(m=>m.origin===newest);
+ if(aligned.length<2||aligned.some(m=>Math.abs(m.reference-aligned[0].reference)>0.00001))return {reason:'At least two synchronized current forecasts required.',rows:[]};
+ const shared=[...aligned[0].history.keys()].filter(t=>aligned.every(m=>m.history.has(t)&&Math.abs(m.history.get(t).actual_close-aligned[0].history.get(t).actual_close)<0.00001)).sort((a,b)=>a-b).slice(-100);
+ if(shared.length<30)return {reason:'Waiting for 30 matching completed forecasts.',samples:shared.length,rows:[]};
+ const rows=aligned.map(m=>({...m,mae:shared.reduce((sum,t)=>sum+Math.abs(m.history.get(t).predicted_close-m.history.get(t).actual_close),0)/shared.length}));
+ // Shrink inverse error weights toward equal weights to avoid unstable concentration.
+ const floor=Math.max(0.01,rows.reduce((s,m)=>s+m.mae,0)/rows.length*0.25);
+ const total=rows.reduce((s,m)=>s+1/Math.max(floor,m.mae),0);
+ for(const m of rows)m.weight=0.5/rows.length+0.5/(Math.max(floor,m.mae)*total);
+ const reference=rows[0].reference,prediction=rows.reduce((s,m)=>s+m.weight*m.prediction,0);
+ const move=prediction-reference,deadband=rows.reduce((s,m)=>s+m.weight*m.mae,0)*0.25;
+ return {rows:rows.sort((a,b)=>b.weight-a.weight),samples:shared.length,reference,prediction,trend:Math.abs(move)<=deadband?'Neutral':move>0?'BUY':'SELL',target:rows[0].target};
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -143,6 +172,7 @@ function SignalDecision({monitors,calendar}) {
  const directions=new Set(eligible.map(r=>r.data.setup.direction));
  const newsHold=!Array.isArray(calendar?.events)||calendar.cached===true||calendar.events.some(e=>Number.isFinite(e.at)&&now>=e.at-1800&&now<e.at+1800)||(Number.isFinite(release?.at)&&now>=release.at-1800&&(!Number.isFinite(release.expires_at)||now<release.expires_at));
  const frames=Object.keys(DECISION_FRAMES).map(tf=>({tf,...frameEvidence(evidence.bars[tf],tf,now),arima:forecastEvidence(evidence.forecasts,tf,now)}));
+ const weighted=Object.keys(DECISION_FRAMES).map(tf=>({tf,...weightedOutlook(evidence.forecasts,tf,now)}));
  const candidate=eligible.length>=2 && directions.size===1 && !newsHold ? eligible[0] : null;
  const d=candidate?.data, l=d?.setup?.levels;
  const valid=l && Array.isArray(l.zone) && l.zone.length===2 && [...l.zone,l.stop,l.tp1,l.reward_risk,d.price].every(Number.isFinite) &&
@@ -162,7 +192,14 @@ function SignalDecision({monitors,calendar}) {
  <table><thead><tr>{['Frame','Kalman slope','Regime','ATR (14)','ARIMA outlook','ARIMA evaluated','MAE / baseline'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{frames.map(f=><tr key={f.tf}><td>{f.tf}</td><td>{f.trend}</td><td>{f.regime}</td><td>{fmt(f.atr)}</td><td>{f.arima.trend}</td><td>{f.arima.samples??'—'}</td><td>{fmt(f.arima.mae)} / {fmt(f.arima.baseline)}</td></tr>)}</tbody></table>
  <small>Regime uses 40 consecutive verified closed candles, ATR ratio and 20-bar price efficiency. M15/H1 Kalman slope gates the setup; H4 and unexpired ARIMA forecasts are research context only. Thresholds are experimental, not backtested.</small>
  </SignalDisclosure>
- <small>Equal provider votes, not a probability of success. ARIMA is not an independent vote. No orders are submitted by this panel.</small>
+ <SignalDisclosure title="Adaptive model weighting · matched forecast performance" storageKey="decision/weights" defaultOpen={true}>
+ {weighted.map(f=><div key={f.tf} className="entry-alignment"><h4>{f.tf} · {f.trend??'Unavailable'}</h4>
+ {f.reason?<p>{f.reason} {f.samples!=null?f.samples+'/30':''}</p>:<><p>Weighted forecast {fmt(f.prediction)} · reference {fmt(f.reference)} · {f.samples} matched completed observations · target {new Date(f.target).toLocaleString()}</p>
+ <table><thead><tr><th>Model</th><th>MAE</th><th>Weight</th><th>Forecast</th></tr></thead><tbody>{f.rows.map(m=><tr key={m.name}><td>{LABELS[m.name]??m.name.toUpperCase()}</td><td>{fmt(m.mae)}</td><td>{(m.weight*100).toFixed(1)}%</td><td>{fmt(m.prediction)}</td></tr>)}</tbody></table></>}
+ </div>)}
+ <small>Research only. Weights use up to 100 shared completed outcomes from the prior 90 days, with at least 30 required. Lower MAE earns higher weight, blended equally with uniform weighting. Existing ensemble excluded to avoid double counting. Neutral band is 25% of weighted MAE. No probability or trading profitability is inferred.</small>
+ </SignalDisclosure>
+ <small>Equal provider setup votes remain the entry gate. Weighted numerical outlook is not yet a trade gate. No orders are submitted by this panel.</small>
  </section>;
 }
 
