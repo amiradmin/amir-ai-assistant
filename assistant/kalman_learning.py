@@ -5,20 +5,24 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
 
-def examples(bars, step):
+def examples(bars, step, scheduled_gap=None):
+    from assistant.kalman_sessions import adjacent
     segment=[]
     for b in bars:
         if b.get("source") not in ("ea_utc","historical_csv") or not np.isfinite(b["close"]) or b["close"]<=0:
             segment=[]
             continue
-        if segment and (b["time"]-segment[-1]["time"]!=step or b["source"]!=segment[-1]["source"]):
+        if segment and (not adjacent(segment[-1]["time"],b["time"],step,scheduled_gap) or b["source"]!=segment[-1]["source"]):
             segment=[]
         segment.append(b)
         if len(segment)<45:
             continue
         i=len(segment)-6
+        # Keep target timestamps identical to the live nominal horizon.
+        if any(segment[i+h]["time"]!=segment[i]["time"]+h*step for h in range(1,6)):
+            continue
         history=segment[max(0,i-179):i+1]
-        k=estimate_trend(history,step)[-1]
+        k=estimate_trend(history,step,scheduled_gap=scheduled_gap)[-1]
         prices=np.array([v["close"] for v in history])
         ref=prices[-1]
         returns=np.diff(np.log(prices))
