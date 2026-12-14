@@ -9,8 +9,8 @@ from assistant.kalman_regime import classify,REGIMES,regime_profile
 STEPS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
 CONTEXT=("M1","M5","H1","H4")
 
-def context_index(bars,step):
-    minimum=regime_profile(step)[0]
+def context_index(bars,step,profile=None):
+    minimum=(profile or regime_profile(step))[0]
     times=[]; vectors=[]; reasons=[]
     segment=[]
     for b in bars:
@@ -23,7 +23,7 @@ def context_index(bars,step):
         vector=None
         reason="INVALID_SOURCE_OR_PRICE" if not valid else "INSUFFICIENT_CONTIGUOUS_HISTORY"
         if len(segment)>=minimum:
-            state=classify(segment[-minimum:],step)
+            state=classify(segment[-minimum:],step,profile=profile)
             if state["regime"] in REGIMES:
                 prices=np.array([v["close"] for v in segment[-minimum:]])
                 ret=np.diff(np.log(prices))
@@ -47,7 +47,12 @@ def lookup(index,origin,step):
 
 def evaluate(primary,contexts,cost_bps=2.0):
     indexes={f:context_index(contexts.get(f,[]),STEPS[f]) for f in CONTEXT}
-    data=[]; exclusions={f:Counter() for f in CONTEXT}; available=Counter()
+    profiles={"H1_SHORT":(16,4,10),"H4_SHORT":(12,3,8)}
+    for f,profile in profiles.items():
+        frame=f.split("_")[0]
+        indexes[f]=context_index(contexts.get(frame,[]),STEPS[frame],profile)
+    context_keys=tuple(indexes)
+    data=[]; exclusions={f:Counter() for f in context_keys}; available=Counter()
     for history,future in eligible_windows(primary,900,adaptive=True,short_m15=True):
         x=features(history,900)
         if x is None:
@@ -56,8 +61,8 @@ def evaluate(primary,contexts,cost_bps=2.0):
         ref=history[-1]["close"]
         y=10000*(np.array([b["close"] for b in future])/ref-1)
         context={}
-        for f in CONTEXT:
-            vector,reason=lookup(indexes[f],origin,STEPS[f])
+        for f in context_keys:
+            vector,reason=lookup(indexes[f],origin,STEPS[f.split('_')[0]])
             if vector is None:
                 exclusions[f][reason]+=1
             else:
@@ -69,6 +74,7 @@ def evaluate(primary,contexts,cost_bps=2.0):
     configurations={f:(f,) for f in CONTEXT}
     configurations["M5_H1"]=("M5","H1")
     configurations["ALL"]=CONTEXT
+    configurations.update({"H1_SHORT":("H1_SHORT",),"H4_SHORT":("H4_SHORT",),"M5_H1_SHORT":("M5","H1_SHORT"),"ALL_SHORT":("M1","M5","H1_SHORT","H4_SHORT")})
     experiments={}
     for name,keys in configurations.items():
         subset=[r for r in data if all(f in r[3] for f in keys)]
@@ -91,7 +97,18 @@ def evaluate(primary,contexts,cost_bps=2.0):
                 "selected_policy":b["policy"] if chosen=="MULTI" else a["policy"]})
         experiments[name]={"status":multi["status"],"samples":len(subset),"test_n":multi.get("test_n"),
                            "holdout_start":multi.get("holdout_start"),"comparison":comparison}
-    return {"status":"RESEARCH_ONLY","version":"multi-timeframe-v1","samples":len(data),
+    # Direct profile comparison on identical origins, independent of expanded eligibility.
+    matched_profiles={}
+    for frame in ("H1","H4"):
+        short=frame+"_SHORT"
+        subset=[r for r in data if frame in r[3] and short in r[3]]
+        entry={"samples":len(subset),"status":"INSUFFICIENT_DATA"}
+        if len(subset)>=1000:
+            entry={"samples":len(subset),"status":"RESEARCH_ONLY"}
+            for name,key in (("ORIGINAL",frame),("SHORT",short)):
+                entry[name]=evaluate_samples([(o,t,np.r_[x,g[key]],y) for o,t,x,g,y in subset],cost_bps)
+        matched_profiles[frame]=entry
+    return {"status":"RESEARCH_ONLY","version":"multi-timeframe-v2","short_profiles":{f:list(v) for f,v in profiles.items()},"matched_profiles":matched_profiles,"samples":len(data),
             "available":dict(available),"exclusions":{f:dict(v) for f,v in exclusions.items()},
-            "context_bars":{f:len(contexts.get(f,[])) for f in CONTEXT},"experiments":experiments,
+            "context_bars":{f:len(contexts.get(f.split("_")[0],[])) for f in context_keys},"experiments":experiments,
             "note":"M15 target only. Context closes at or before origin; strict continuity, same-source within each context window and freshness. Each experiment has its own matched V1 comparator and split; do not rank across different subsets. Historical candle revisions/arrival timing are not replayed. No live signals or promotion."}
