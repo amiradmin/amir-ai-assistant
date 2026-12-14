@@ -3,7 +3,7 @@ import time
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection, fetch_bars
-from assistant.kalman_regime import classify,evaluate
+from assistant.kalman_regime import classify,evaluate,regime_profile,VERSION
 from .kalman_analysis import INTERVALS
 
 @api_view(["GET"])
@@ -16,10 +16,11 @@ def regime(request):
     with connection() as conn:
         bars=fetch_bars(conn,"XAUUSD_l",frame,180)
     closed=[b for b in bars if b["time"]+step<=now]
+    minimum,_,_=regime_profile(step)
     if not closed or not closed[-1]["time"]+step<=now<closed[-1]["time"]+2*step:
-        state={"regime":"STALE_OR_MISSING_DATA"}
-    elif any(b.get("source")!="ea_utc" for b in closed[-40:]):
-        state={"regime":"UNVERIFIED_SOURCE"}
+        state={"regime":"STALE_OR_MISSING_DATA","version":VERSION,"required":minimum}
+    elif any(b.get("source")!="ea_utc" for b in closed[-minimum:]):
+        state={"regime":"UNVERIFIED_SOURCE","version":VERSION,"required":minimum}
     else:
         state=classify(closed,step)
     return Response({"timeframe":frame,"current":state})
