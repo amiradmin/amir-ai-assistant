@@ -98,29 +98,71 @@ function usePageRoute() {
  return [page, setPage];
 }
 
-function SignalDecision({monitors,release}) {
+
+const DECISION_FRAMES={M15:900,H1:3600,H4:14400};
+function useDecisionEvidence(){
+ const [evidence,setEvidence]=useState({bars:{},forecasts:null});
+ useEffect(()=>{const controller=new AbortController();let busy=false;
+ async function read(url){try{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});return r.ok?await r.json():null}catch{return null}}
+ async function refresh(){if(busy)return;busy=true;try{
+ const [forecasts,...frames]=await Promise.all([read('/api/direct-forecasts'),...Object.keys(DECISION_FRAMES).map(tf=>read('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=100&kalman=1'))]);
+ if(!controller.signal.aborted)setEvidence({forecasts,bars:Object.fromEntries(Object.keys(DECISION_FRAMES).map((tf,i)=>[tf,frames[i]?.bars??[]]))});
+ }finally{busy=false}}
+ refresh();const timer=setInterval(refresh,30000);return()=>{controller.abort();clearInterval(timer)};
+ },[]);return evidence;
+}
+function frameEvidence(bars,tf,now){
+ const step=DECISION_FRAMES[tf],b=Array.isArray(bars)?bars.slice(-40):[],last=b.at(-1);
+ const valid=b.length===40&&b.every((v,i)=>v.source==='ea_utc'&&[v.time,v.high,v.low,v.close].every(Number.isFinite)&&v.low>0&&v.high>=v.close&&v.close>=v.low&&(!i||v.time-b[i-1].time===step))&&last.time+step<=now&&now-last.time-step<=2*step;
+ if(!valid)return {trend:'Unavailable',regime:'Unavailable'};
+ const tr=b.slice(1).map((v,i)=>Math.max(v.high-v.low,Math.abs(v.high-b[i].close),Math.abs(v.low-b[i].close)));
+ const avg=a=>a.reduce((s,v)=>s+v,0)/a.length;
+ const atr=avg(tr.slice(-14)),baseline=avg(tr.slice(0,-14));
+ const path=b.slice(-21).slice(1).reduce((s,v,i)=>s+Math.abs(v.close-b[b.length-21+i].close),0);
+ const efficiency=path>0?Math.abs(last.close-b.at(-21).close)/path:0;
+ const k=last.kalman;
+ const trend=k?.ready&&Number.isFinite(k.slope_bps_per_bar)?(k.slope_bps_per_bar>0?'BUY':k.slope_bps_per_bar<0?'SELL':'Neutral'):'Unavailable';
+ const regime=baseline>0&&atr/baseline>=1.5?'High volatility':baseline>0&&atr/baseline<=0.65?'Compression':efficiency>=0.35?'Trending':'Ranging';
+ return {trend,regime,atr,efficiency};
+}
+function forecastEvidence(data,tf,now){
+ const row=data?.frames?.[tf]?.arima,l=row?.latest;
+ const origin=Date.parse(l?.origin)/1000,target=Date.parse(l?.target)/1000;
+ const usable=Number.isFinite(origin)&&Number.isFinite(target)&&origin<=now&&target>now&&target-origin===DECISION_FRAMES[tf]&&[l.reference,l.prediction].every(Number.isFinite)&&l.reference>0;
+ return {trend:usable?(l.prediction>l.reference?'BUY':l.prediction<l.reference?'SELL':'Neutral'):'Unavailable',samples:row?.samples,mae:row?.mae,baseline:row?.baseline_mae};
+}
+
+function SignalDecision({monitors,calendar}) {
+ const evidence=useDecisionEvidence();
+ const release=calendar?.release;
  const rows=PROVIDERS.map(provider=>({provider,data:monitors[provider]?.data}));
  const now=Date.now()/1000;
  const eligible=rows.filter(({data:d})=>d?.status==='ENTRY_CONFIRMED' && !d.data_issue &&
   ['BUY','SELL'].includes(d.setup?.direction) && Number.isFinite(d.setup?.expires_at) && d.setup.expires_at>now &&
   d.alignment?.fresh===true && d.alignment?.verified?.M15===true && d.alignment?.verified?.H1===true);
  const directions=new Set(eligible.map(r=>r.data.setup.direction));
- const newsHold=!release || (Number.isFinite(release.at) && now>=release.at-1800 && (!Number.isFinite(release.expires_at) || now<release.expires_at));
+ const newsHold=!Array.isArray(calendar?.events)||calendar.cached===true||calendar.events.some(e=>Number.isFinite(e.at)&&now>=e.at-1800&&now<e.at+1800)||(Number.isFinite(release?.at)&&now>=release.at-1800&&(!Number.isFinite(release.expires_at)||now<release.expires_at));
+ const frames=Object.keys(DECISION_FRAMES).map(tf=>({tf,...frameEvidence(evidence.bars[tf],tf,now),arima:forecastEvidence(evidence.forecasts,tf,now)}));
  const candidate=eligible.length>=2 && directions.size===1 && !newsHold ? eligible[0] : null;
  const d=candidate?.data, l=d?.setup?.levels;
  const valid=l && Array.isArray(l.zone) && l.zone.length===2 && [...l.zone,l.stop,l.tp1,l.reward_risk,d.price].every(Number.isFinite) &&
   l.zone[0]<=d.price && d.price<=l.zone[1] && l.reward_risk>=1.5 &&
   (d.setup.direction==='BUY'?l.stop<l.zone[0]&&l.tp1>l.zone[1]:l.stop>l.zone[1]&&l.tp1<l.zone[0]);
  const conflict=rows.some(({data})=>['BUY','SELL'].includes(data?.setup?.direction)&&data.status==='ENTRY_CONFIRMED'&&data.setup.direction!==d?.setup?.direction);
- const action=valid&&!conflict?d.setup.direction:'WAIT';
+ const contextReady=frames.slice(0,2).every(f=>f.trend===d?.setup?.direction&&f.regime!=='High volatility'&&f.regime!=='Unavailable');
+ const action=valid&&!conflict&&contextReady?d.setup.direction:'WAIT';
  return <section className="panel manual-setup" id="signals-decision">
   <div className="heading"><div><h2>AI Trading Decision · XAUUSD</h2><p>Manual decision support · experimental consensus</p></div><strong className={action==='BUY'?'green':action==='SELL'?'red':''}>{action}</strong></div>
-  <p role="status">{newsHold?'News calendar unavailable or release risk window active.':action!=='WAIT'?'Confirmed setups agree; review live quote and risk before entering.':eligible.length<2?'Waiting for at least two verified, confirmed setups.':directions.size!==1?'Confirmed providers disagree.':'Waiting for valid entry zone, reward/risk and agreement.'}</p>
+  <p role="status">{newsHold?'News calendar unavailable or release risk window active.':action!=='WAIT'?'Confirmed setups agree; review live quote and risk before entering.':eligible.length<2?'Waiting for at least two verified, confirmed setups.':directions.size!==1?'Confirmed providers disagree.':!contextReady?'Waiting for verified M15/H1 Kalman alignment and acceptable volatility.':'Waiting for valid entry zone, reward/risk and agreement.'}</p>
   <dl>{[['Confirmed providers',eligible.length+' / '+rows.length],['Entry zone',action==='WAIT'?'—':l.zone.map(fmt).join(' – ')],['Stop loss',action==='WAIT'?'—':fmt(l.stop)],['Take profit',action==='WAIT'?'—':fmt(l.tp1)],['Reward / risk',action==='WAIT'?'—':fmt(l.reward_risk)+':1'],['Plan source',action==='WAIT'?'—':LABELS[candidate.provider]]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
   <SignalDisclosure title="Provider agreement and blockers" storageKey="decision/providers" defaultOpen={false}>
    <dl>{rows.map(({provider,data})=><div key={provider}><dt>{LABELS[provider]}</dt><dd>{data?.status??'Unavailable'} · {data?.setup?.direction??'—'}</dd><dd>{data?.data_issue??data?.next_action??'Waiting for monitor'}</dd></div>)}</dl>
   </SignalDisclosure>
-  <small>Equal provider votes, not a probability of success. Uses existing setup monitors, not independent ARIMA or Kalman votes. No orders are submitted by this panel.</small>
+  <SignalDisclosure title="Market regime · multi-timeframe intelligence" storageKey="decision/context" defaultOpen={true}>
+ <table><thead><tr>{['Frame','Kalman slope','Regime','ATR (14)','ARIMA outlook','ARIMA evaluated','MAE / baseline'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{frames.map(f=><tr key={f.tf}><td>{f.tf}</td><td>{f.trend}</td><td>{f.regime}</td><td>{fmt(f.atr)}</td><td>{f.arima.trend}</td><td>{f.arima.samples??'—'}</td><td>{fmt(f.arima.mae)} / {fmt(f.arima.baseline)}</td></tr>)}</tbody></table>
+ <small>Regime uses 40 consecutive verified closed candles, ATR ratio and 20-bar price efficiency. M15/H1 Kalman slope gates the setup; H4 and unexpired ARIMA forecasts are research context only. Thresholds are experimental, not backtested.</small>
+ </SignalDisclosure>
+ <small>Equal provider votes, not a probability of success. ARIMA is not an independent vote. No orders are submitted by this panel.</small>
  </section>;
 }
 
@@ -152,7 +194,7 @@ function App(){
  {page==='Markets'&&table}
  {page==='Terminal'&&<div className="split">{chart}<section className="panel"><h2>Manual Trade Planner</h2><p>Planning only · no orders</p><div className="tabs">{['BUY','SELL'].map(s=><button key={s} className={side===s?'active':''} onClick={()=>setSide(s)}>{s}</button>)}</div>{[['Entry',entry,setEntry],['Stop loss',stop,setStop],['Target',target,setTarget]].map(([l,v,s])=><label key={l}>{l}<input type="number" step="any" value={v} onChange={e=>s(e.target.value)}/></label>)}<p>Reward / risk: {+entry>0&&+stop>0&&+target>0&&(side==='BUY'?+stop<+entry&&+target>+entry:+stop>+entry&&+target<+entry)?fmt(Math.abs((target-entry)/(entry-stop))):'—'}</p><small>No broker execution.</small></section></div>}
  {page==='AI Signals'&&<>
- <SignalDecision monitors={monitors} release={calendar?.release}/>
+ <SignalDecision monitors={monitors} calendar={calendar}/>
  <FedRelease fed={fed} alerts={fedAlerts} calendar={calendar}/>
  <nav className="signals-jump" aria-label="On this page">
   <a href="#signals-decision">Trading decision</a>
