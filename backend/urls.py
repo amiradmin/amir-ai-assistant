@@ -77,3 +77,6 @@ urlpatterns += [path("kalman-outlook", kalman_outlook_performance)]
 
 from .kalman_outlook import backtest as kalman_backtest
 urlpatterns += [path("kalman-backtest", kalman_backtest)]
+
+from .kalman_outlook import optimizer as kalman_optimizer
+urlpatterns += [path("kalman-optimizer", kalman_optimizer)]
