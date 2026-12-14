@@ -136,3 +136,6 @@ urlpatterns += [path("kalman-dqn",dqn_research)]
 
 from .kalman_bandit import dqn_v4_research
 urlpatterns += [path("kalman-dqn/v4",dqn_v4_research)]
+
+from .kalman_bandit import dqn_v5_research
+urlpatterns += [path("kalman-dqn/v5",dqn_v5_research)]
