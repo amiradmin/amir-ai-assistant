@@ -248,6 +248,84 @@ function TradingReplay(){
  </SignalDisclosure>;
 }
 
+
+const PAPER_KEY='amir-paper-journal-v1';
+function PaperJournal({action,candidate,eligible,frames,strategy}){
+ const [journal,setJournal]=useState(()=>{try{const v=JSON.parse(localStorage.getItem(PAPER_KEY)||'[]');return Array.isArray(v)?v:[]}catch{return []}});
+ const [enabled,setEnabled]=useState(false),[message,setMessage]=useState('Disabled until explicitly enabled');
+ const current=React.useRef(null);
+ current.current={action,candidate,eligible,frames,strategy,enabled};
+ const running=React.useRef(false);
+ useEffect(()=>{
+  let stopped=false;const controller=new AbortController();
+  async function poll(){
+   if(running.current)return;running.current=true;
+   try{
+    const response=await fetch('/api/market?symbol=XAUUSD_l&timeframe=M1&limit=180',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error();const payload=await response.json();if(stopped)return;
+    const now=Math.floor(Date.now()/1000);
+    const bars=(Array.isArray(payload.bars)?payload.bars:[]).filter(b=>b.source==='ea_utc'&&[b.time,b.open,b.high,b.low,b.close].every(Number.isFinite)&&b.low>0&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close)&&b.time+60<=now).sort((a,b)=>a.time-b.time);
+    const latest=bars.at(-1),s=current.current;
+    // Serialize across tabs where supported. Never fall back to unsafe concurrent writes.
+    if(!navigator.locks){setMessage('Browser locking unavailable; journal paused.');return}
+    await navigator.locks.request(PAPER_KEY,()=> {
+     if(stopped)return;
+     let list=JSON.parse(localStorage.getItem(PAPER_KEY)||'[]');
+     if(!Array.isArray(list))throw Error();
+     let issue='';
+     list=list.map(t=>{
+      if(!['PENDING','OPEN'].includes(t.status))return t;
+      let next={...t};
+      for(const b of bars){
+       if(b.time<next.nextBar)continue;
+       if(b.time!==next.nextBar){issue='Missing verified M1 candles; position paused.';break}
+       if(next.status==='PENDING'){
+        if(b.time>=next.expires||b.open<next.zone[0]||b.open>next.zone[1]){
+         return {...next,status:'CANCELLED',reason:'Expired or next open outside entry zone',closedAt:b.time};
+        }
+        next={...next,status:'OPEN',entry:b.open,openedAt:b.time};
+       }
+       const sign=next.direction==='BUY'?1:-1;
+       let exit=null,reason='';
+       if(sign*(b.open-next.stop)<=0){exit=b.open;reason='Stop gap'}
+       else if(sign*(b.open-next.target)>=0){exit=next.target;reason='Target'}
+       else {
+        const sl=sign===1?b.low<=next.stop:b.high>=next.stop,tp=sign===1?b.high>=next.target:b.low<=next.target;
+        if(sl){exit=next.stop;reason=tp?'Ambiguous candle — stop first':'Stop'}
+        else if(tp){exit=next.target;reason='Target'}
+        else if(b.time+60>=next.openedAt+3600){exit=b.close;reason='Time exit'}
+       }
+       if(exit!==null)return {...next,status:'CLOSED',exit,reason,closedAt:b.time+60,net:sign*(exit-next.entry)-next.cost};
+       next.nextBar=b.time+60;
+      }
+      return next;
+     });
+     const d=s.candidate?.data,l=d?.setup?.levels;
+     if(s.enabled&&s.action!=='WAIT'&&latest&&now-latest.time-60<=120&&d?.setup?.id!=null&&Number.isFinite(d.setup.expires_at)&&d.setup.expires_at>now+60&&!list.some(t=>['PENDING','OPEN'].includes(t.status))){
+      const keys=s.eligible.filter(x=>x.data?.setup?.direction===s.action&&x.data?.setup?.id!=null).map(x=>x.provider+':'+x.data.setup.id);
+      if(keys.length>=2&&!list.some(t=>t.keys?.some(k=>keys.includes(k)))&&list.length<1000){
+       list.push({id:keys.join('|'),keys,status:'PENDING',direction:s.action,signalAt:now,nextBar:(Math.floor(now/60)+1)*60,expires:d.setup.expires_at,zone:[...l.zone],stop:l.stop,target:l.tp1,cost:0.5,regime:s.frames[0]?.regime,strategy:d.setup.strategy??s.strategy.name,providers:keys.length});
+      }
+     }
+     localStorage.setItem(PAPER_KEY,JSON.stringify(list));setJournal(list);
+     setMessage(issue||(s.enabled?'Monitoring verified M1 candles':'New entries disabled; existing positions monitored'));
+    });
+   }catch{if(!stopped)setMessage('Paper journal or market data unavailable; paused.')}
+   finally{running.current=false}
+  }
+  poll();const timer=setInterval(poll,15000);
+  return()=>{stopped=true;controller.abort();clearInterval(timer)};
+ },[]);
+ const closed=journal.filter(t=>t.status==='CLOSED'&&Number.isFinite(t.net));
+ const net=closed.reduce((a,t)=>a+t.net,0),wins=closed.filter(t=>t.net>0).length;
+ return <SignalDisclosure title="Paper trading journal · simulation only" storageKey="decision/paper" defaultOpen={true}>
+ <p role="status">{message}</p><button onClick={()=>setEnabled(v=>!v)} aria-pressed={enabled}>{enabled?'Disable new paper entries':'Enable paper trading'}</button>
+ <dl>{[['Pending / open',journal.filter(t=>['PENDING','OPEN'].includes(t.status)).length],['Closed trades',closed.length],['Net USD (one ounce)',fmt(net)],['Win rate',closed.length?fmt(100*wins/closed.length)+'%':'—']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+ <table><thead><tr>{['Signal UTC','Direction','Status','Entry','SL','TP','Regime / strategy','Exit reason','Net USD'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{journal.slice(-30).reverse().map(t=><tr key={t.id}><td>{new Date(t.signalAt*1000).toISOString()}</td><td>{t.direction}</td><td>{t.status}</td><td>{fmt(t.entry)}</td><td>{fmt(t.stop)}</td><td>{fmt(t.target)}</td><td>{t.regime} / {t.strategy}</td><td>{t.reason??'—'}</td><td>{fmt(t.net)}</td></tr>)}</tbody></table>
+ <small>Browser-local experimental journal, not a server worker. New entries require explicit enablement each page visit and a confirmed decision. Entry at next verified M1 open inside the saved zone; one ounce, $0.50 assumed costs, one pending/open position, stop-first ambiguity and 60-minute time exit. Only runs while this page is open; gaps beyond available history pause positions. Up to 1000 records; no real orders or broker fills.</small>
+ </SignalDisclosure>;
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -301,6 +379,7 @@ function SignalDecision({monitors,calendar}) {
  {v.samples<30&&<small>Exploratory: fewer than 30 held-out windows.</small>}</>}</div>)}
  <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
+ <PaperJournal action={action} candidate={candidate} eligible={eligible} frames={frames} strategy={strategy}/>
  <TradingReplay/>
  <small>Equal provider setup votes remain the entry gate. Weighted numerical outlook is not yet a trade gate. No orders are submitted by this panel.</small>
  </section>;
