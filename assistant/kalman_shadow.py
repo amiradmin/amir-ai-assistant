@@ -6,11 +6,11 @@ from sklearn.preprocessing import StandardScaler
 from assistant.kalman import estimate_trend
 from assistant.kalman_learning import examples
 
-def features(history,step):
+def features(history,step,scheduled_gap=None):
     if len(history)<40:
         return None
     history=history[-180:]
-    k=estimate_trend(history,step)[-1]
+    k=estimate_trend(history,step,scheduled_gap=scheduled_gap)[-1]
     prices=np.array([v["close"] for v in history])
     ref=prices[-1]
     returns=np.diff(np.log(prices))
@@ -19,8 +19,8 @@ def features(history,step):
         x.extend([10000*np.log(ref/prices[-w-1]),10000*np.std(returns[-w:])])
     return np.array(x)
 
-def train(bars,step):
-    data=list(examples(bars,step))
+def train(bars,step,scheduled_gap=None):
+    data=list(examples(bars,step,scheduled_gap))
     if len(data)<500:
         return None
     origin=np.array([r[0] for r in data])
@@ -60,14 +60,14 @@ def train(bars,step):
             "baseline_mae":float(np.mean(np.abs(r-a)))})
     model=fitted(np.ones(len(data),dtype=bool),days)
     scaler,ridge=model.steps[0][1],model.steps[1][1]
-    return {"version":"ridge-hybrid-v2","samples":len(data),"target_end":int(target.max()),
+    return {"version":"ridge-session-v3","samples":len(data),"target_end":int(target.max()),
             "mean":scaler.mean_.tolist(),"scale":scaler.scale_.tolist(),
             "coef":ridge.coef_.tolist(),"intercept":ridge.intercept_.tolist(),"alpha":1000,
             "half_life_days":days,"historical":historical,"holdout_start":int(c2),
             "historical_note":"Retrospective holdout before full-data refit; not live performance"}
 
-def predict(model,history,step):
-    x=features(history,step)
+def predict(model,history,step,scheduled_gap=None):
+    x=features(history,step,scheduled_gap)
     if x is None:
         return None
     y=np.asarray(model["coef"])@((x-model["mean"])/model["scale"])+model["intercept"]
