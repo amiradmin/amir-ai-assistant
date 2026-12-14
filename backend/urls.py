@@ -95,3 +95,5 @@ urlpatterns += [path("kalman-adaptive",kalman_adaptive)]
 
 from . import kalman_regime
 urlpatterns += [path("kalman-regime",kalman_regime.regime),path("kalman-regime/research",kalman_regime.research)]
+
+urlpatterns += [path("kalman-regime/specialists",kalman_regime.specialists)]
