@@ -161,6 +161,32 @@ function weightedOutlook(data,tf,now){
  return {rows:rows.sort((a,b)=>b.weight-a.weight),samples:shared.length,reference,prediction,trend:Math.abs(move)<=deadband?'Neutral':move>0?'BUY':'SELL',target:rows[0].target};
 }
 
+
+function strategyContext(frames,bars,newsHold){
+ const [m,h]=frames;
+ const wait=(reason)=>({name:'WAIT',bias:'Neutral',reason});
+ if(newsHold)return wait('News risk window or calendar unavailable.');
+ if(!m||!h||[m,h].some(f=>f.regime==='Unavailable'||f.trend==='Unavailable'))return wait('Verified M15 and H1 context required.');
+ if([m,h].some(f=>f.regime==='High volatility'))return wait('High volatility: wait for conditions to stabilize.');
+ const b=bars?.M15?.slice(-22)??[],last=b.at(-1),prev=b.at(-2);
+ if(b.length!==22||!Number.isFinite(m.atr)||m.atr<=0)return wait('Insufficient price structure.');
+ const prior=b.slice(0,-2),high=Math.max(...prior.map(v=>v.high)),low=Math.min(...prior.map(v=>v.low));
+ const tolerance=m.atr*0.15;
+ const result=(name,bias,reason,level)=>({name,bias,reason,level,high,low});
+ if(m.regime==='Compression'||h.regime==='Compression')return result('Volatility expansion watch','Neutral','Wait for a closed breakout and subsequent retest; compression alone is not an entry.');
+ if(prev.close>high+tolerance&&last.low<=high+tolerance&&last.close>high&&h.trend==='BUY')return result('Bullish breakout retest','BUY','Prior close broke resistance; latest candle revisited and closed above it. Await existing setup confirmation.',high);
+ if(prev.close<low-tolerance&&last.high>=low-tolerance&&last.close<low&&h.trend==='SELL')return result('Bearish breakout retest','SELL','Prior close broke support; latest candle revisited and closed below it. Await existing setup confirmation.',low);
+ if(last.close>high+tolerance||last.close<low-tolerance)return result('Breakout watch',last.close>high?'BUY':'SELL','A close beyond the prior range is visible. Wait for a later retest and confirmation.',last.close>high?high:low);
+ if(last.high>high+tolerance&&last.close<high&&last.close>low)return result('Failed breakout watch','SELL','Price moved above resistance but closed back inside the range. Reversal is unconfirmed.',high);
+ if(last.low<low-tolerance&&last.close>low&&last.close<high)return result('Failed breakout watch','BUY','Price moved below support but closed back inside the range. Reversal is unconfirmed.',low);
+ if(h.regime==='Trending'&&m.trend===h.trend&&['BUY','SELL'].includes(h.trend))return result('Trend pullback watch',h.trend,'M15 and H1 slopes agree. Wait for a pullback and directional confirmation.');
+ if(m.regime==='Ranging'&&h.regime==='Ranging'){
+ const nearLow=last.close>=low&&last.close<=low+m.atr*.5,nearHigh=last.close<=high&&last.close>=high-m.atr*.5;
+ return result('Range edge watch',nearLow&&!nearHigh?'BUY':nearHigh&&!nearLow?'SELL':'Neutral','Watch range edges for rejection; avoid the middle of the range.');
+ }
+ return wait('Mixed market structure: no preferred strategy.');
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -172,6 +198,7 @@ function SignalDecision({monitors,calendar}) {
  const directions=new Set(eligible.map(r=>r.data.setup.direction));
  const newsHold=!Array.isArray(calendar?.events)||calendar.cached===true||calendar.events.some(e=>Number.isFinite(e.at)&&now>=e.at-1800&&now<e.at+1800)||(Number.isFinite(release?.at)&&now>=release.at-1800&&(!Number.isFinite(release.expires_at)||now<release.expires_at));
  const frames=Object.keys(DECISION_FRAMES).map(tf=>({tf,...frameEvidence(evidence.bars[tf],tf,now),arima:forecastEvidence(evidence.forecasts,tf,now)}));
+ const strategy=strategyContext(frames,evidence.bars,newsHold);
  const weighted=Object.keys(DECISION_FRAMES).map(tf=>({tf,...weightedOutlook(evidence.forecasts,tf,now)}));
  const candidate=eligible.length>=2 && directions.size===1 && !newsHold ? eligible[0] : null;
  const d=candidate?.data, l=d?.setup?.levels;
@@ -185,6 +212,11 @@ function SignalDecision({monitors,calendar}) {
   <div className="heading"><div><h2>AI Trading Decision · XAUUSD</h2><p>Manual decision support · experimental consensus</p></div><strong className={action==='BUY'?'green':action==='SELL'?'red':''}>{action}</strong></div>
   <p role="status">{newsHold?'News calendar unavailable or release risk window active.':action!=='WAIT'?'Confirmed setups agree; review live quote and risk before entering.':eligible.length<2?'Waiting for at least two verified, confirmed setups.':directions.size!==1?'Confirmed providers disagree.':!contextReady?'Waiting for verified M15/H1 Kalman alignment and acceptable volatility.':'Waiting for valid entry zone, reward/risk and agreement.'}</p>
   <dl>{[['Confirmed providers',eligible.length+' / '+rows.length],['Entry zone',action==='WAIT'?'—':l.zone.map(fmt).join(' – ')],['Stop loss',action==='WAIT'?'—':fmt(l.stop)],['Take profit',action==='WAIT'?'—':fmt(l.tp1)],['Reward / risk',action==='WAIT'?'—':fmt(l.reward_risk)+':1'],['Plan source',action==='WAIT'?'—':LABELS[candidate.provider]]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  <SignalDisclosure title="Dynamic strategy selection" storageKey="decision/strategy" defaultOpen={true} summary={strategy.name}>
+   <h3>{strategy.name}</h3><p>{strategy.reason}</p>
+   <dl>{[['Research bias',strategy.bias],['Prior support',fmt(strategy.low)],['Prior resistance',fmt(strategy.high)],['Watch level',fmt(strategy.level)],['Confirmed plan strategy',action==='WAIT'?'—':d.setup.strategy??'—']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+   <small>Experimental strategy watch, not a confirmed entry. Uses the prior 20 M15 candles excluding the latest two, a 0.15 ATR breakout tolerance and 0.5 ATR range-edge distance. Existing setup engine remains authoritative; this section does not place orders or override its entry gate.</small>
+  </SignalDisclosure>
   <SignalDisclosure title="Provider agreement and blockers" storageKey="decision/providers" defaultOpen={false}>
    <dl>{rows.map(({provider,data})=><div key={provider}><dt>{LABELS[provider]}</dt><dd>{data?.status??'Unavailable'} · {data?.setup?.direction??'—'}</dd><dd>{data?.data_issue??data?.next_action??'Waiting for monitor'}</dd></div>)}</dl>
   </SignalDisclosure>
