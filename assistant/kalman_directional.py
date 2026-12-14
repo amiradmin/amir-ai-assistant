@@ -52,6 +52,9 @@ def evaluate(bars,step,cost_bps=2.0):
         ref=history[-1]["close"]
         data.append((history[-1]["time"]+step,future[-1]["time"]+step,x,
                      10000*(np.array([b["close"] for b in future])/ref-1)))
+    return evaluate_samples(data,cost_bps)
+
+def evaluate_samples(data,cost_bps=2.0):
     n=len(data)
     if n<1000:
         return {"status":"INSUFFICIENT_DATA","samples":n,"minimum":1000}
