@@ -250,6 +250,39 @@ function TradingReplay(){
 
 
 const PAPER_KEY='amir-paper-journal-v1';
+
+function paperPerformance(rows){
+ const n=rows.length;if(!n)return {n:0};
+ const net=rows.reduce((s,t)=>s+t.net,0),wins=rows.filter(t=>t.net>0).length;
+ const gain=rows.reduce((s,t)=>s+Math.max(0,t.net),0),loss=rows.reduce((s,t)=>s+Math.max(0,-t.net),0);
+ let equity=0,peak=0,drawdown=0;
+ for(const t of rows){equity+=t.net;peak=Math.max(peak,equity);drawdown=Math.max(drawdown,peak-equity)}
+ const mean=net/n,sd=n>1?Math.sqrt(rows.reduce((s,t)=>s+(t.net-mean)**2,0)/(n-1)):null;
+ return {n,net,win:100*wins/n,mean,pf:loss>0?gain/loss:null,drawdown,sd};
+}
+function PerformanceLearning({journal}){
+ const [days,setDays]=useState('30'),[group,setGroup]=useState('regimeStrategy');
+ const now=Date.now()/1000;
+ const closed=journal.filter(t=>t.status==='CLOSED'&&Number.isFinite(t.net)&&Number.isFinite(t.closedAt)&&t.closedAt<=now&&t.closedAt>=now-Number(days)*86400).sort((a,b)=>a.closedAt-b.closedAt);
+ const key=t=>group==='regimeStrategy'?(t.regime||'Unknown')+' / '+(t.strategy||'Unknown'):group==='providers'?String(t.providers??'Unknown')+' agreeing providers':String(t[group]??'Unknown');
+ const groups=new Map();
+ for(const t of closed){const k=key(t);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)}
+ const summary=paperPerformance(closed),recent=paperPerformance(closed.slice(-30)),prior=paperPerformance(closed.slice(-60,-30));
+ const results=[...groups].map(([name,rows])=>({name,...paperPerformance(rows)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
+ return <SignalDisclosure title="Continuous performance learning · paper evidence" storageKey="decision/learning" defaultOpen={false} summary={closed.length+' completed observations'}>
+ <p>Observe which recorded conditions are associated with stronger or weaker simulated outcomes. No automatic changes to signal weights, strategy selection or live execution.</p>
+ <div className="manual-inputs"><label>Lookback <select value={days} onChange={e=>setDays(e.target.value)}>{['7','30','90'].map(v=><option key={v} value={v}>{v} days</option>)}</select></label>
+ <label>Group by <select value={group} onChange={e=>setGroup(e.target.value)}><option value="regimeStrategy">Regime and strategy</option><option value="regime">Market regime</option><option value="strategy">Strategy</option><option value="direction">Direction</option><option value="providers">Provider agreement count</option></select></label></div>
+ {!closed.length?<p role="status">No completed paper trades in this period. Enable paper trading to collect prospective observations.</p>:<>
+ <dl>{[['Completed trades',summary.n],['Net USD',fmt(summary.net)],['Win rate',fmt(summary.win)+'%'],['Expectancy / trade',fmt(summary.mean)],['Closed-trade drawdown',fmt(summary.drawdown)]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+ <table><thead><tr>{['Group','Samples','Net USD','Win %','Expectancy','Profit factor','Evidence'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{results.map(v=><tr key={v.name}><td>{v.name}</td><td>{v.n}</td><td>{fmt(v.net)}</td><td>{fmt(v.win)}</td><td>{fmt(v.mean)}</td><td>{fmt(v.pf)}</td><td>{v.n<30?'Insufficient samples':v.mean<0?'Negative observed expectancy':v.mean>0?'Positive observed expectancy':'Flat observed expectancy'}</td></tr>)}</tbody></table>
+ <h4>Recent versus preceding performance</h4>
+ {recent.n===30&&prior.n===30?<p>Last 30 trades: {fmt(recent.mean)} USD/trade · previous 30: {fmt(prior.mean)} USD/trade · change {fmt(recent.mean-prior.mean)} USD/trade.</p>:<p>Requires 60 completed trades in the selected lookback ({closed.length}/60).</p>}
+ </>}
+ <small>Descriptive research only. Minimum 30 observations per group is an experimental reporting threshold, not statistical proof. Group labels reflect context recorded at signal time; provider agreement count is not individual model attribution. Paper outcomes use fixed one-ounce sizing and assumed costs. Missing or cancelled trades are excluded. Results are browser-local and may be affected by monitoring gaps and selection bias.</small>
+ </SignalDisclosure>;
+}
+
 function PaperJournal({action,candidate,eligible,frames,strategy}){
  const [journal,setJournal]=useState(()=>{try{const v=JSON.parse(localStorage.getItem(PAPER_KEY)||'[]');return Array.isArray(v)?v:[]}catch{return []}});
  const [enabled,setEnabled]=useState(false),[message,setMessage]=useState('Disabled until explicitly enabled');
@@ -322,6 +355,7 @@ function PaperJournal({action,candidate,eligible,frames,strategy}){
  <p role="status">{message}</p><button onClick={()=>setEnabled(v=>!v)} aria-pressed={enabled}>{enabled?'Disable new paper entries':'Enable paper trading'}</button>
  <dl>{[['Pending / open',journal.filter(t=>['PENDING','OPEN'].includes(t.status)).length],['Closed trades',closed.length],['Net USD (one ounce)',fmt(net)],['Win rate',closed.length?fmt(100*wins/closed.length)+'%':'—']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
  <table><thead><tr>{['Signal UTC','Direction','Status','Entry','SL','TP','Regime / strategy','Exit reason','Net USD'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{journal.slice(-30).reverse().map(t=><tr key={t.id}><td>{new Date(t.signalAt*1000).toISOString()}</td><td>{t.direction}</td><td>{t.status}</td><td>{fmt(t.entry)}</td><td>{fmt(t.stop)}</td><td>{fmt(t.target)}</td><td>{t.regime} / {t.strategy}</td><td>{t.reason??'—'}</td><td>{fmt(t.net)}</td></tr>)}</tbody></table>
+ <PerformanceLearning journal={journal}/>
  <small>Browser-local experimental journal, not a server worker. New entries require explicit enablement each page visit and a confirmed decision. Entry at next verified M1 open inside the saved zone; one ounce, $0.50 assumed costs, one pending/open position, stop-first ambiguity and 60-minute time exit. Only runs while this page is open; gaps beyond available history pause positions. Up to 1000 records; no real orders or broker fills.</small>
  </SignalDisclosure>;
 }
