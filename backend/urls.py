@@ -127,3 +127,6 @@ urlpatterns += [path("directional-shadow",directional_shadow_performance)]
 
 from .kalman_bandit import research as kalman_bandit_research
 urlpatterns += [path("kalman-bandit",kalman_bandit_research)]
+
+from .kalman_bandit import sequential_research
+urlpatterns += [path("kalman-qlearning",sequential_research)]
