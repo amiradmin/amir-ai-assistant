@@ -12,8 +12,8 @@ VERSION="regime-v2"
 def regime_profile(step):
     return (24,6,16) if step==900 else (40,10,20)
 
-def classify(history,step):
-    minimum,short_window,trend_window=regime_profile(step)
+def classify(history,step,profile=None):
+    minimum,short_window,trend_window=profile or regime_profile(step)
     bars=history[-minimum:]
     available=0
     previous=None
