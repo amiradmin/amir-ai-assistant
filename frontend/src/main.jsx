@@ -670,6 +670,44 @@ function KalmanEnsemble(){
  </details>;
 }
 
+function KalmanFeatureSelection(){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[experiment,setExperiment]=useState('ADAPTIVE_M5_H1'),[classifier,setClassifier]=useState('XGBOOST'),[cost,setCost]=useState('2'),[margin,setMargin]=useState('1'),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=[cost,margin].every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=100);
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-feature-selection?timeframe=M15&experiment='+encodeURIComponent(experiment)+'&classifier='+encodeURIComponent(classifier)+'&horizon='+horizon+'&cost_bps='+encodeURIComponent(cost)+'&margin_bps='+encodeURIComponent(margin),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Feature selection API returned '+response.status);
+   const data=await response.json();if(!c.signal.aborted)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Intelligent Feature Selection V1 · M15 research</summary>
+  <p>Single-group ablation selected on validation only. Full versus selected classifier on matched test origins.</p>
+  <label>Experiment <select value={experiment} onChange={v=>setExperiment(v.target.value)} disabled={busy}>{['ADAPTIVE','M1','M5','H1_SHORT','M5_H1_SHORT','ADAPTIVE_M5_H1'].map(k=><option key={k}>{k}</option>)}</select></label>
+  <label>Classifier <select value={classifier} onChange={v=>setClassifier(v.target.value)} disabled={busy}><option>XGBOOST</option><option>LIGHTGBM</option></select></label>
+  <label>Horizon <select value={horizon} onChange={v=>setHorizon(Number(v.target.value))} disabled={busy}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+  <label>Cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
+  <label>Margin (bps) <input type="number" min="0" max="100" step=".1" value={margin} onChange={v=>setMargin(v.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating ablations…':'Run feature selection'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples??'—'} matched origins · {result.classifier??'—'} · +{result.horizon??'—'}</p>
+   {result.summary&&<><p>Feature width: {result.feature_width} · Saved result: {result.persisted?'Yes':'No'} {result.run_id??''}</p>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Folds','Brier gap','Signals','Active accuracy','Net bps/signal','Positive folds','Gate'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.summary).map(([k,v])=><tr key={k}><td>{k}</td><td>{v.folds}/5</td><td>{num(v.brier_gap)}</td><td>{v.policy.signals}</td><td>{pct(v.policy.directional_accuracy)}</td><td>{num(v.policy.mean_net_bps)}</td><td>{v.positive_folds}</td><td>{v.research_gate}</td></tr>)}</tbody></table></div>
+    {result.paired&&<p>Selected minus full Brier: {num(result.paired.brier_difference)} · five-day interval: {result.paired.interval?.['5']?.interval?.map(num).join(' to ')??'—'}</p>}
+    <details><summary>Fold selection, validation ablations and training correlations</summary>{result.folds.map(f=><div key={f.fold}><h4>Fold {f.fold} · {f.status} · {f.selected??'—'}</h4><p>{f.selected_groups?.join(', ')}</p><table><thead><tr><th>Variant</th><th>Validation Brier</th></tr></thead><tbody>{Object.entries(f.validation_brier??{}).sort((a,b)=>a[1]-b[1]).map(([k,v])=><tr key={k}><td>{k}</td><td>{num(v)}</td></tr>)}</tbody></table><p>Strong cross-group correlations (fit only):</p>{(f.fit_correlations??[]).map(v=><p key={v.a+v.b}>{v.a} / {v.b}: {num(v.max_abs_correlation)}</p>)}</div>)}</details>
+    <small>{result.note}</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -760,6 +798,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanWalkforwardV2/>}
   {timeframe==="M15"&&<KalmanDirectionalV2/>}
   {timeframe==="M15"&&<KalmanEnsemble/>}
+  {timeframe==="M15"&&<KalmanFeatureSelection/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
