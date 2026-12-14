@@ -106,11 +106,11 @@ def performance(request):
         for frame in HORIZONS:
             results[frame] = {}
             for provider in ALL_MODELS:
-                rows = conn.execute("""SELECT predicted_close,actual_close,reference_close,low,high,origin,target,issued_at,model,metadata
+                rows = conn.execute("""SELECT predicted_close,actual_close,reference_close,low,high,origin,target,issued_at,model,metadata,evaluated_at
                     FROM ai_direct_forecasts WHERE provider=%s AND frame=%s ORDER BY origin DESC LIMIT 100""", (provider,frame)).fetchall()
                 complete = [r for r in rows if r[1] is not None]
                 results[frame][provider] = dict(metrics(complete), pending=sum(r[1] is None for r in rows),
-                    series=[{"target_at":r[6].isoformat(),"predicted_close":r[0],"actual_close":r[1],"reference_close":r[2]} for r in reversed(complete[:40])],
+                    series=[{"target_at":r[6].isoformat(),"predicted_close":r[0],"actual_close":r[1],"reference_close":r[2],"origin_at":r[5].isoformat(),"issued_at":r[7].isoformat(),"evaluated_at":r[10].isoformat() if r[10] else None} for r in reversed(complete[:40])],
                     latest= dict(zip(("prediction","actual","reference","low","high","origin","target","issued_at","model","metadata"), rows[0])) if rows else None)
         training={frame:{} for frame in HORIZONS}
         for model,frame,updated,payload in conn.execute("SELECT model,frame,updated_at,payload FROM ai_model_training_status"):
