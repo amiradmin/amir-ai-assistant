@@ -118,6 +118,23 @@ def optimizer(request):
     bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
     return Response(dict(optimize(bars,step),timeframe=frame,bars=len(bars)))
 
+@api_view(["GET"])
+def learning(request):
+    from assistant.kalman_learning import evaluate
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    step=INTERVALS[frame]
+    with connection() as conn:
+        raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
+            FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
+            AND time <= clock_timestamp()-(%s * interval '1 second')
+            ORDER BY time DESC LIMIT 20000""",(frame,step)).fetchall()
+    bars=[dict(zip(("time","close","source"),r)) for r in reversed(raw)]
+    return Response(dict(evaluate(bars,step),timeframe=frame,bars=len(bars),
+        first=utc(bars[0]["time"]).isoformat() if bars else None,
+        last=utc(bars[-1]["time"]).isoformat() if bars else None))
+
 def main():
     with connection() as conn:
         conn.execute(SCHEMA)
