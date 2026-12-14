@@ -134,6 +134,21 @@ services:
     cpus: 1
     mem_limit: 3g
     restart: unless-stopped
+  kalman-outlook-worker:
+    <<: *common
+    command: ["python", "-m", "backend.kalman_outlook"]
+    environment:
+      HOME: /tmp
+      DJANGO_SETTINGS_MODULE: backend.settings
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
   forecast-evaluator:
     <<: *common
     command: ["python", "-m", "backend.direct_forecasts"]
