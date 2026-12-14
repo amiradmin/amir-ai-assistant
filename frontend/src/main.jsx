@@ -117,13 +117,59 @@ function kalmanFrameSummary(bars,tf,now){
  const trend=status!=='Ready'?'Unavailable':score>=1?'Bullish':score<=-1?'Bearish':'Flat';
  return {tf,status,trend,score,k,last};
 }
+const KALMAN_LEDGER_KEY='amir-kalman-forecast-ledger-v1';
+function readKalmanLedger(){
+ try{const rows=JSON.parse(localStorage.getItem(KALMAN_LEDGER_KEY)||'[]');return Array.isArray(rows)?rows.filter(r=>r&&Array.isArray(r.predicted)&&Array.isArray(r.outcomes)):[]}catch{return []}
+}
+function advanceKalmanLedger(rows,bars,tf,now){
+ const step=KALMAN_FRAMES[tf],frame=kalmanFrameSummary(bars,tf,now);
+ const actuals=new Map(bars.filter(b=>b.source==='ea_utc'&&Number.isFinite(b.time)&&b.time+step<=now&&Number.isFinite(b.close)&&b.close>0).map(b=>[b.time,b.close]));
+ let next=rows.map(row=>row.tf!==tf?row:{...row,outcomes:row.outcomes.map((v,i)=>v??actuals.get(row.origin+(i+1)*step)??null)});
+ const k=frame.k,last=frame.last;
+ if(frame.status==='Ready'&&last.close>0&&Number.isFinite(last.close)&&k.filtered_price>0&&now<last.time+2*step&&!next.some(row=>row.tf===tf&&row.origin===last.time)){
+  const predicted=Array.from({length:5},(_,i)=>k.filtered_price*(1+(i+1)*k.slope_bps_per_bar/10000));
+  if(predicted.every(p=>Number.isFinite(p)&&p>0))next.push({tf,origin:last.time,recorded:now,reference:last.close,predicted,outcomes:[null,null,null,null,null]});
+ }
+ return Object.keys(KALMAN_FRAMES).flatMap(t=>next.filter(row=>row.tf===t).sort((a,b)=>a.origin-b.origin).slice(-2000));
+}
+function kalmanStats(rows,tf,currentOrigin,currentReference,currentProjection){
+ const step=KALMAN_FRAMES[tf],past=rows.filter(r=>r.tf===tf&&r.origin<currentOrigin);
+ return Array.from({length:5},(_,i)=>{
+  const completed=past.filter(r=>r.origin+(i+2)*step<=currentOrigin+step&&Number.isFinite(r.outcomes[i])&&r.outcomes[i]>0&&Number.isFinite(r.predicted[i])&&Number.isFinite(r.reference)&&r.reference>0);
+  const direction=r=>Math.sign(r.predicted[i]-r.reference);
+  const hit=r=>direction(r)===Math.sign(r.outcomes[i]-r.reference);
+  const n=completed.length,correct=completed.filter(hit).length;
+  const currentDirection=Math.sign(currentProjection[i]-currentReference);
+  const comparable=completed.filter(r=>direction(r)===currentDirection);
+  const probability=comparable.length>=30&&currentDirection!==0?100*(comparable.filter(hit).length+1)/(comparable.length+2):null;
+  const mape=n?100*completed.reduce((sum,r)=>sum+Math.abs(r.predicted[i]-r.outcomes[i])/r.outcomes[i],0)/n:null;
+  return {n,accuracy:n?100*correct/n:null,probability,probabilityN:comparable.length,mape};
+ });
+}
+function useKalmanLedger(bars,tf){
+ const [rows,setRows]=useState(readKalmanLedger),[storageOk,setStorageOk]=useState(true);
+ useEffect(()=>{
+  if(!bars.length)return;
+  const step=KALMAN_FRAMES[tf];
+  if(bars.length<2||bars.at(-1).time-bars.at(-2).time!==step)return;
+  const next=advanceKalmanLedger(readKalmanLedger(),bars,tf,Date.now()/1000);
+  try{localStorage.setItem(KALMAN_LEDGER_KEY,JSON.stringify(next));setStorageOk(true);setRows(next)}catch{setStorageOk(false);setRows(readKalmanLedger())}
+ },[bars,tf]);
+ return {rows,storageOk};
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
+ const {rows,storageOk}=useKalmanLedger(bars,timeframe);
  const frame=kalmanFrameSummary(bars,timeframe,Date.now()/1000),k=frame.k,last=frame.last;
  const history=bars.slice(-24).filter(b=>Number.isFinite(b.close)&&b.close>0&&Number.isFinite(b.time)&&b.time+step<=Date.now()/1000);
  const valid=frame.status==='Ready'&&k.filtered_price>0&&Number.isFinite(last.close)&&last.close>0;
  const projected=valid?Array.from({length:6},(_,i)=>k.filtered_price*(1+i*k.slope_bps_per_bar/10000)):[];
  const usable=valid&&projected.every(p=>Number.isFinite(p)&&p>0);
+ const stats=kalmanStats(rows,timeframe,last?.time??Infinity,last?.close??NaN,usable?projected.slice(1):[]);
+ const fifth=stats[4],direction=usable?Math.sign(projected[5]-last.close):0;
+ const pct=v=>Number.isFinite(v)?v.toFixed(1)+'%':'—';
+
  const values=[...history.map(b=>b.close),...(usable?projected:[])];
  const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
  const pad=Math.max((hi-lo)*.12,hi*.00005,.01);
@@ -134,6 +180,10 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  return <section className="panel" style={{width:'100%',maxWidth:'none',boxSizing:'border-box'}}>
   <div className="tabs" aria-label="Forecast timeframe" style={{marginBottom:16,flexWrap:'wrap'}}>{Object.keys(KALMAN_FRAMES).map(t=><button type="button" key={t} className={timeframe===t?'active':''} aria-pressed={timeframe===t} onClick={()=>onSelect(t)}>{t}</button>)}</div>
   <div className="heading"><h2>{timeframe} price outlook</h2><strong style={{color}}>{usable?frame.trend+' · '+fmt(frame.score):frame.status}</strong></div>
+  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12,margin:'12px 0'}}>
+   <div className="metric"><small>+5 direction probability · {direction>0?'Up':direction<0?'Down':'No directional forecast'}</small><strong>{usable&&fifth.probability!==null?pct(fifth.probability):'Not calibrated'}</strong><small>{fifth.probabilityN} comparable completed forecasts · minimum 30</small></div>
+   <div className="metric"><small>+5 historical directional accuracy</small><strong>{pct(fifth.accuracy)}</strong><small>{fifth.n} completed forecasts · browser-recorded</small></div>
+  </div>
   {history.length>0?<svg viewBox="0 0 510 210" width="100%" role="img" aria-label="Past closed prices and five projected candle bodies">
    {[0,1,2].map(i=>{const p=hi+pad-(hi-lo+2*pad)*i/2;return <g key={i}><line x1="12" x2="430" y1={y(p)} y2={y(p)} stroke="#354154" strokeDasharray="3 5"/><text x="443" y={y(p)+4} fill="#8996a9" fontSize="11">{fmt(p)}</text></g>})}
    <polyline points={history.map((b,i)=>x(i)+','+y(b.close)).join(' ')} fill="none" stroke="#76a5ef" strokeWidth="2.4" strokeLinejoin="round"/>
@@ -146,7 +196,11 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    <text x="12" y="195" fill="#8996a9" fontSize="12">Past closed prices</text><text x="430" y="195" textAnchor="end" fill="#8996a9" fontSize="12">+{step*horizon/60} min</text>
   </svg>:<div className="empty">Waiting for closed candles</div>}
   {usable?<div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{projected.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div>:<p>Forecast unavailable · {frame.status}</p>}
-  <small style={{display:'block',marginTop:12}}>Five projected closes · constant Kalman slope · research only. No predicted highs/lows or calibrated uncertainty bands.</small>
+  <details style={{marginTop:14}}><summary>Forecast performance · candles 1–5</summary>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
+   <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
+  </details>
+  <small style={{display:'block',marginTop:12}}>Five projected closes · research only. {storageOk?'Forecasts are recorded locally while this timeframe is viewed; clearing browser data removes history.':'Browser storage unavailable; new forecasts cannot be saved.'} No server-side history, historical backtest, or calibrated uncertainty bands yet.</small>
  </section>;
 }
 const DECISION_FRAMES={M15:900,H1:3600,H4:14400};
