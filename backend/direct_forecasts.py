@@ -99,6 +99,75 @@ def metrics(rows):
             "direction_accuracy":100*sum((r[0]>r[2])-(r[0]<r[2]) == (r[1]>r[2])-(r[1]<r[2]) for r in rows)/n,
             "range_coverage":100*sum(r[3]<=r[1]<=r[4] for r in rows)/n}
 
+def trading_replay(rows, cost=0.50):
+    """Fixed one-ounce forecast-direction replay, no overlapping positions."""
+    pnl = []
+    skipped = 0
+    last_exit = None
+    for predicted, actual, reference, issued, target, entry_time, entry in rows:
+        if (entry_time is None or entry is None or
+            not all(isfinite(x) and x > 0 for x in (predicted, actual, reference, entry)) or
+            not issued < entry_time < target or
+            (last_exit is not None and entry_time < last_exit)):
+            skipped += 1
+            continue
+        # Direction chosen at issue, never from the realized entry or outcome.
+        direction = (predicted > reference) - (predicted < reference)
+        if abs(predicted - reference) <= cost or not direction:
+            skipped += 1
+            continue
+        pnl.append(direction * (actual - entry) - cost)
+        last_exit = target
+    n = len(pnl)
+    if not n:
+        return {"trades": 0, "skipped": skipped, "net": None}
+    gross_profit = sum(x for x in pnl if x > 0)
+    gross_loss = -sum(x for x in pnl if x < 0)
+    equity = peak = drawdown = 0.0
+    curve = [0.0]
+    for x in pnl:
+        equity += x
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+        curve.append(equity)
+    mean = equity / n
+    sd = (sum((x-mean)**2 for x in pnl)/(n-1))**0.5 if n > 1 else 0
+    return {"trades": n, "skipped": skipped, "net": equity, "win_rate": 100*sum(x>0 for x in pnl)/n,
+            "profit_factor": gross_profit/gross_loss if gross_loss else None,
+            "expectancy": mean, "drawdown": drawdown, "trade_mean_sd": mean/sd if sd else None,
+            "curve": curve}
+
+
+def forecast_replays(conn):
+    # First audited M1 open strictly after issuance. Exit at recorded target close.
+    # Require the entire remaining M1 window to be contiguous and audited.
+    rows = conn.execute("""WITH recent AS (
+        SELECT f.*, date_trunc('minute', issued_at)+interval '1 minute' AS entry_time
+        FROM ai_direct_forecasts f WHERE actual_close IS NOT NULL
+          AND target >= now()-interval '30 days'
+    ), limited AS (
+        SELECT *, row_number() OVER (PARTITION BY provider,frame ORDER BY origin DESC) AS rn FROM recent
+    )
+    SELECT f.provider,f.frame,f.predicted_close,f.actual_close,f.reference_close,f.issued_at,f.target,
+           b.time,b.open
+    FROM limited f LEFT JOIN market_bars b ON b.symbol='XAUUSD_l' AND b.timeframe='M1'
+      AND b.source='ea_utc' AND b.time=f.entry_time AND f.entry_time<f.target
+      AND NOT EXISTS (
+        SELECT 1 FROM generate_series(f.entry_time,f.target-interval '1 minute',interval '1 minute') g(t)
+        WHERE NOT EXISTS (SELECT 1 FROM market_bars m WHERE m.symbol='XAUUSD_l' AND m.timeframe='M1'
+          AND m.source='ea_utc' AND m.time=g.t
+          AND EXISTS (SELECT 1 FROM market_ingestion_events e WHERE e.symbol=m.symbol AND e.timeframe=m.timeframe
+            AND e.candle_open=m.time AND e.source='ea_utc' AND e.received_at>=m.time+interval '1 minute'
+            AND e.received_at<=now()))
+      )
+    WHERE f.rn<=100 ORDER BY f.provider,f.frame,f.issued_at""").fetchall()
+    grouped = {}
+    for provider,frame,*row in rows:
+        grouped.setdefault(frame,{}).setdefault(provider,[]).append(row)
+    return {frame:{provider:{str(cost):trading_replay(items,cost) for cost in (0.25,0.5,1.0)}
+                   for provider,items in providers.items()} for frame,providers in grouped.items()}
+
+
 @api_view(["GET"])
 def performance(request):
     with connection() as conn:
@@ -116,7 +185,8 @@ def performance(request):
         for model,frame,updated,payload in conn.execute("SELECT model,frame,updated_at,payload FROM ai_model_training_status"):
             if frame in training:
                 training[frame][model]=dict(payload,updated_at=updated.isoformat())
-        return Response({"training":training,"frames":results,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
+        replays = forecast_replays(conn) if request.query_params.get("replay") == "1" else None
+        return Response({"training":training,"frames":results,"replays":replays,"method":"DIRECT_RECORDED","evaluated_at":datetime.now(timezone.utc).isoformat()})
 
 def main():
     import time, logging
