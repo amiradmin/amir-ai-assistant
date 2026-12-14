@@ -83,3 +83,6 @@ urlpatterns += [path("kalman-optimizer", kalman_optimizer)]
 
 from .kalman_outlook import learning as kalman_learning
 urlpatterns += [path("kalman-learning", kalman_learning)]
+
+from .kalman_outlook import shadow_performance
+urlpatterns += [path("kalman-shadow", shadow_performance)]
