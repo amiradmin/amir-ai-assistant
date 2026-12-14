@@ -1,0 +1,39 @@
+"""Read-only live classification and historical regime comparison."""
+import time
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from assistant.timescale_store import connection, fetch_bars
+from assistant.kalman_regime import classify,evaluate
+from .kalman_analysis import INTERVALS
+
+@api_view(["GET"])
+def regime(request):
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    step=INTERVALS[frame]
+    now=time.time()
+    with connection() as conn:
+        bars=fetch_bars(conn,"XAUUSD_l",frame,180)
+    closed=[b for b in bars if b["time"]+step<=now]
+    if not closed or not closed[-1]["time"]+step<=now<closed[-1]["time"]+2*step:
+        state={"regime":"STALE_OR_MISSING_DATA"}
+    elif any(b.get("source")!="ea_utc" for b in closed[-40:]):
+        state={"regime":"UNVERIFIED_SOURCE"}
+    else:
+        state=classify(closed,step)
+    return Response({"timeframe":frame,"current":state})
+
+@api_view(["GET"])
+def research(request):
+    frame=request.query_params.get("timeframe","M15")
+    if frame not in INTERVALS:
+        return Response({"detail":"Invalid timeframe"},status=422)
+    step=INTERVALS[frame]
+    with connection() as conn:
+        raw=conn.execute("""SELECT EXTRACT(EPOCH FROM time)::BIGINT,close,source
+            FROM market_bars WHERE symbol='XAUUSD_l' AND timeframe=%s
+            AND time<=clock_timestamp()-(%s*interval '1 second')
+            ORDER BY time DESC LIMIT 3000""",(frame,step)).fetchall()
+    bars=[dict(zip(("time","close","source"),row)) for row in reversed(raw)]
+    return Response(dict(evaluate(bars,step),timeframe=frame,bars=len(bars)))
