@@ -12,7 +12,7 @@ import DataHealth from './DataHealth';
 import ForexPredictor from './ForexPredictor';
 import { SetupHistory, useManualSetup } from './ManualSetup';
 import { FedRelease, useFedAlert, useMarketCalendar } from './FedRelease';
-import { chartLevels, EVENT_LABEL } from './manualSetup.js';
+import { chartLevels, EVENT_LABEL, positionSize } from './manualSetup.js';
 const fmt=n=>Number.isFinite(n)?n.toFixed(2):'—';
 function Chart({bars, setupData, timeframe}) {
  const [showKalman,setShowKalman]=useState(()=>{try{return localStorage.getItem('amir-kalman-overlay')!=='0'}catch{return true}});
@@ -301,14 +301,14 @@ function PaperJournal({action,candidate,eligible,frames,strategy}){
       return next;
      });
      const d=s.candidate?.data,l=d?.setup?.levels;
-     if(s.enabled&&s.action!=='WAIT'&&latest&&now-latest.time-60<=120&&d?.setup?.id!=null&&Number.isFinite(d.setup.expires_at)&&d.setup.expires_at>now+60&&!list.some(t=>['PENDING','OPEN'].includes(t.status))){
+     if(s.enabled&&paperRisk(list,now).blockers.length===0&&s.action!=='WAIT'&&latest&&now-latest.time-60<=120&&d?.setup?.id!=null&&Number.isFinite(d.setup.expires_at)&&d.setup.expires_at>now+60&&!list.some(t=>['PENDING','OPEN'].includes(t.status))){
       const keys=s.eligible.filter(x=>x.data?.setup?.direction===s.action&&x.data?.setup?.id!=null).map(x=>x.provider+':'+x.data.setup.id);
       if(keys.length>=2&&!list.some(t=>t.keys?.some(k=>keys.includes(k)))&&list.length<1000){
        list.push({id:keys.join('|'),keys,status:'PENDING',direction:s.action,signalAt:now,nextBar:(Math.floor(now/60)+1)*60,expires:d.setup.expires_at,zone:[...l.zone],stop:l.stop,target:l.tp1,cost:0.5,regime:s.frames[0]?.regime,strategy:d.setup.strategy??s.strategy.name,providers:keys.length});
       }
      }
      localStorage.setItem(PAPER_KEY,JSON.stringify(list));setJournal(list);
-     setMessage(issue||(s.enabled?'Monitoring verified M1 candles':'New entries disabled; existing positions monitored'));
+     setMessage(issue||(s.enabled&&paperRisk(list,now).blockers.length?paperRisk(list,now).blockers.join(' · '):s.enabled?'Monitoring verified M1 candles':'New entries disabled; existing positions monitored'));
     });
    }catch{if(!stopped)setMessage('Paper journal or market data unavailable; paused.')}
    finally{running.current=false}
@@ -391,6 +391,55 @@ function DecisionAlerts({action,rows,frames,newsHold}){
  </SignalDisclosure>;
 }
 
+
+function paperRisk(journal,now){
+ const closed=journal.filter(t=>t.status==='CLOSED'&&Number.isFinite(t.net)&&Number.isFinite(t.closedAt)&&t.closedAt<=now).sort((a,b)=>a.closedAt-b.closedAt);
+ const day=Math.floor(now/86400)*86400;
+ const today=closed.filter(t=>t.closedAt>=day),net=today.reduce((s,t)=>s+t.net,0);
+ let streak=0;for(let i=closed.length-1;i>=0&&closed[i].net<0;i--)streak++;
+ const recent=today.filter(t=>Number.isFinite(t.openedAt)&&t.openedAt>=day).length;
+ const last=closed.at(-1),cooldown=last?.net<0?Math.max(0,last.closedAt+900-now):0;
+ const blockers=[];
+ if(net<=-10)blockers.push('Paper daily net loss limit reached');
+ if(recent>=5)blockers.push('Paper daily trade limit reached');
+ if(streak>=3&&last?.closedAt>=day)blockers.push('Three consecutive paper losses; pause until next UTC day');
+ if(cooldown>0)blockers.push('Paper loss cooldown active');
+ return {net,streak,recent,cooldown,blockers};
+}
+function RiskIntelligence({frames,newsHold,action,candidate}){
+ const [quote,setQuote]=useState(null),[issue,setIssue]=useState('Waiting for broker quote'),[paper,setPaper]=useState(null),[risk,setRisk]=useState('0.25'),[clock,setClock]=useState(Date.now()/1000);
+ useEffect(()=>{
+ const controller=new AbortController();let busy=false;
+ async function update(){
+ const now=Date.now()/1000;setClock(now);
+ try{const j=JSON.parse(localStorage.getItem(PAPER_KEY)||'[]');setPaper(Array.isArray(j)?paperRisk(j,now):null)}catch{setPaper(null)}
+ if(busy)return;busy=true;
+ try{const r=await fetch('/api/manual-entry/quote',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(4500)])});const d=await r.json();if(!controller.signal.aborted){setQuote(r.ok?d:null);setIssue(r.ok?'':d.detail??'Broker quote unavailable')}}
+ catch{if(!controller.signal.aborted){setQuote(null);setIssue('Broker quote unavailable')}}finally{busy=false}
+ }
+ update();const t=setInterval(update,5000);return()=>{controller.abort();clearInterval(t)};
+ },[]);
+ const fresh=quote&&Number.isFinite(quote.quote_at)&&clock-quote.quote_at>=-2&&clock-quote.quote_at<=15&&[quote.bid,quote.ask].every(Number.isFinite)&&quote.ask>quote.bid&&quote.bid>0;
+ const spread=fresh?quote.ask-quote.bid:null,atr=frames[0]?.atr,ratio=Number.isFinite(spread)&&Number.isFinite(atr)&&atr>0?spread/atr:null;
+ const flags=[...(!fresh?[issue||'Quote stale or invalid']:[]),...(ratio===null?['Spread/ATR unavailable']:ratio>.15?['Spread exceeds 15% of M15 ATR']:[]),...(newsHold?['News risk or calendar unavailable']:[]),...(frames.slice(0,2).some(f=>f.regime==='High volatility'||f.regime==='Unavailable')?['Volatility or data quality warning']:[])];
+ const l=candidate?.data?.setup?.levels;
+ const capital=fresh&&[quote.balance,quote.equity].every(Number.isFinite)?Math.min(quote.balance,quote.equity):null;
+ const riskValue=Number(risk),riskValid=fresh&&Number.isFinite(quote.max_risk_percent)&&riskValue>0&&riskValue<=Math.min(.5,quote.max_risk_percent);
+ const budget=riskValid&&capital>0?capital*riskValue/100:null;
+ const liveEntry=fresh?(action==='BUY'?quote.ask:quote.bid):null;
+ const inZone=action!=='WAIT'&&l&&Number.isFinite(liveEntry)&&liveEntry>=l.zone[0]&&liveEntry<=l.zone[1];
+ const size=inZone&&budget!==null&&flags.length===0?positionSize({balance:capital,risk:riskValue,currency:quote.currency,spec:quote,levels:{...l,cost:Math.max(l.cost??NaN,quote.cost??NaN)}}):null;
+ return <SignalDisclosure title="Risk management intelligence" storageKey="decision/risk" defaultOpen={true} summary={flags.length?'Review warnings':'Market checks clear'}>
+ <h3>Broker and market checks</h3><p role="status">{flags.length?flags.join(' · '):'Current market checks clear; existing execution checks still apply.'}</p>
+ <dl>{[['Balance / equity',fresh?fmt(quote.balance)+' / '+fmt(quote.equity)+' '+quote.currency:'—'],['Spread (price units)',fmt(spread)],['Spread / M15 ATR',ratio===null?'—':fmt(ratio*100)+'%'],['Estimated risk budget',budget===null?'—':fmt(budget)+' '+quote.currency],['Estimated volume',size===null?'—':String(size)+' lots']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+ <label>Planning risk % <input type="number" min="0.01" max="0.5" step="0.05" value={risk} onChange={e=>setRisk(e.target.value)}/></label>
+ <small>Planning only. Volume uses the existing broker-aware sizing helper, widest setup stop distance and the greater available cost estimate. It is not order approval. Actual daily account P/L and open-position exposure are not available here.</small>
+ <h3>Paper trading risk controls · UTC day</h3>
+ {paper?<><dl>{[['Daily realized net (USD, one ounce)',fmt(paper.net)],['Daily completed entries',paper.recent+' / 5'],['Consecutive losses',paper.streak],['Cooldown remaining',Math.ceil(paper.cooldown/60)+' min']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p role="status">{paper.blockers.length?paper.blockers.join(' · '):'Paper risk limits clear.'}</p></>:<p>Paper history unavailable.</p>}
+ <small>Experimental paper-only limits: $10 realized daily net loss, five completed same-day entries, three consecutive losses until next UTC day, and 15-minute cooldown after a loss. Existing simulated positions continue to be monitored. These limits do not restrict real MT5 orders.</small>
+ </SignalDisclosure>;
+}
+
 function SignalDecision({monitors,calendar}) {
  const evidence=useDecisionEvidence();
  const release=calendar?.release;
@@ -444,6 +493,7 @@ function SignalDecision({monitors,calendar}) {
  {v.samples<30&&<small>Exploratory: fewer than 30 held-out windows.</small>}</>}</div>)}
  <small>Only outcomes evaluated by the test origin train weights. Forecasts are issued before target, not necessarily before the reference close. This is forecast validation, not an executable trade backtest; no win rate, P/L, Sharpe or drawdown is inferred. API currently exposes up to 40 completed forecasts per model, so longer horizons may have insufficient non-overlapping history.</small>
  </SignalDisclosure>
+ <RiskIntelligence frames={frames} newsHold={newsHold} action={action} candidate={candidate}/>
  <DecisionAlerts action={action} rows={rows} frames={frames} newsHold={newsHold}/>
  <PaperJournal action={action} candidate={candidate} eligible={eligible} frames={frames} strategy={strategy}/>
  <TradingReplay/>
