@@ -597,7 +597,7 @@ function KalmanWalkforwardV2(){
 }
 
 function KalmanDirectionalV2(){
- const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[margin,setMargin]=useState('1'),[experiment,setExperiment]=useState('ADAPTIVE'),[horizon,setHorizon]=useState(5);
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[margin,setMargin]=useState('1'),[experiment,setExperiment]=useState('ADAPTIVE'),[horizon,setHorizon]=useState(5),[classifier,setClassifier]=useState('AUTO'),[explain,setExplain]=useState(false);
  const controller=React.useRef(null);
  useEffect(()=>()=>controller.current?.abort(),[]);
  const valid=[cost,margin].every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=100);
@@ -606,7 +606,7 @@ function KalmanDirectionalV2(){
   controller.current?.abort();const c=new AbortController();controller.current=c;
   setBusy(true);setError('');setResult(null);
   try{
-   const response=await fetch('/api/kalman-directional/v2?timeframe=M15&experiment='+encodeURIComponent(experiment)+'&cost_bps='+encodeURIComponent(cost)+'&margin_bps='+encodeURIComponent(margin),{cache:'no-store',signal:c.signal});
+   const response=await fetch('/api/kalman-directional/v2?timeframe=M15&experiment='+encodeURIComponent(experiment)+'&cost_bps='+encodeURIComponent(cost)+'&margin_bps='+encodeURIComponent(margin)+'&classifier='+encodeURIComponent(classifier)+'&explain='+(explain?'1':'0'),{cache:'no-store',signal:c.signal});
    if(!response.ok)throw Error('Directional V2 API returned '+response.status);
    const data=await response.json();if(!c.signal.aborted)setResult(data);
   }catch(e){if(!c.signal.aborted)setError(e.message)}
@@ -619,12 +619,15 @@ function KalmanDirectionalV2(){
   <label>Experiment <select value={experiment} onChange={v=>setExperiment(v.target.value)} disabled={busy}>{['ADAPTIVE','M1','M5','H1_SHORT','M5_H1_SHORT','ADAPTIVE_M5_H1'].map(k=><option key={k}>{k}</option>)}</select></label>
   <label>Round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={v=>setCost(v.target.value)} disabled={busy}/></label>
   <label>Extra label margin (bps) <input type="number" min="0" max="100" step=".1" value={margin} onChange={v=>setMargin(v.target.value)} disabled={busy}/></label>
+  <label>Classifier <select value={classifier} onChange={v=>setClassifier(v.target.value)} disabled={busy}>{['AUTO','LOGISTIC','GRADIENT_BOOSTING','XGBOOST','LIGHTGBM'].map(k=><option key={k}>{k}</option>)}</select></label>
+  <label><input type="checkbox" checked={explain} onChange={v=>setExplain(v.target.checked)} disabled={busy}/> Validation feature sensitivity</label>
   <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating…':'Run directional V2'}</button>
   {error&&<p role="alert">{error}</p>}
-  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.experiment} · {result.samples} matched origins · label band ±{result.label_band_bps??'—'} bps</p>
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.classifier??"AUTO"} · {result.experiment} · {result.samples} matched origins · label band ±{result.label_band_bps??'—'} bps</p>
    {result.unavailable_classifiers?.length>0&&<p>Optional classifiers not installed: {result.unavailable_classifiers.join(', ')}</p>}
    {result.summary&&<><label>Horizon <select value={horizon} onChange={v=>setHorizon(Number(v.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
     <div style={{overflowX:'auto'}}><table><thead><tr>{['Profile','Folds','DOWN / NEUTRAL / UP','Brier gap','Class accuracy','BUY','SELL','WAIT','Active accuracy','Net bps/signal','5-day net interval','Gate'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.summary).map(([k,rows])=>{const v=rows.find(a=>a.horizon===horizon),p=v?.policy;return <tr key={k}><td>{k}</td><td>{v?.folds??0}/5</td><td>{v?.class_counts?.join(' / ')??'—'}</td><td>{num(v?.brier_gap)}</td><td>{pct(v?.class_accuracy)}</td><td>{p?.buy??'—'}</td><td>{p?.sell??'—'}</td><td>{p?.wait??'—'}</td><td>{pct(p?.directional_accuracy)}</td><td>{num(p?.mean_net_bps)}</td><td>{v?.net_interval_by_block_days?.['5']?.interval?.map(num).join(' to ')??'—'}</td><td>{v?.research_gate??'—'}</td></tr>})}</tbody></table></div>
+    {result.feature_importance_enabled&&<><h4>Grouped validation feature sensitivity · +{horizon}</h4><p>Positive values mean that disrupting the feature group increased validation Brier error. Negative values may reflect noise or redundancy.</p>{Object.entries(result.summary).map(([k,rows])=><div key={k}><strong>{k}</strong><table><thead><tr><th>Feature group</th><th>Mean Brier increase</th></tr></thead><tbody>{Object.entries(rows.find(v=>v.horizon===horizon)?.validation_feature_sensitivity??{}).sort((a,b)=>b[1]-a[1]).map(([g,v])=><tr key={g}><td>{g}</td><td>{num(v)}</td></tr>)}</tbody></table></div>)}</>}
     <small>{result.note}</small>
    </>}
   </>}
