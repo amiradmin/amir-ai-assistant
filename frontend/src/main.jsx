@@ -236,6 +236,50 @@ function KalmanShadowPerformance({timeframe,result,error}){
  </details>;
 }
 
+function KalmanForecastReview({timeframe,mode}){
+ const [result,setResult]=useState(null),[error,setError]=useState(''),[selected,setSelected]=useState('');
+ useEffect(()=>{
+  let active=true,busy=false;const controller=new AbortController();
+  async function poll(){
+   if(busy)return;busy=true;
+   try{
+    const response=await fetch('/api/kalman-review?timeframe='+encodeURIComponent(timeframe)+'&model='+encodeURIComponent(mode),{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('Forecast review API unavailable');
+    const data=await response.json();
+    if(active&&data.timeframe===timeframe&&data.model===mode){setResult(data);setError('')}
+   }catch(e){if(active){setResult(null);setError(e.message)}}finally{busy=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{active=false;controller.abort();clearInterval(timer)};
+ },[timeframe,mode]);
+ const ready=result?.timeframe===timeframe&&result?.model===mode;
+ const windows=ready?result.windows:[];
+ const review=windows.find(w=>w.origin===selected)??windows[0];
+ const series=[{key:'original',label:'Original predicted',color:'#a78bfa'},{key:'ridge',label:'Optimized predicted',color:'#60a5fa'},{key:'actual',label:'Actual close',color:'#20c997'}].filter(v=>review?.steps.every(s=>Number.isFinite(s[v.key])));
+ const values=review?series.flatMap(v=>review.steps.map(s=>s[v.key])):[];
+ const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
+ const pad=Math.max((hi-lo)*.12,hi*.00005,.01),y=p=>20+(hi+pad-p)/(hi-lo+2*pad)*98,x=i=>16+i*99;
+ const date=t=>new Date(t).toLocaleString();
+ const clock=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ return <section style={{marginTop:22,padding:'16px 0',borderTop:'1px solid #354154'}}>
+  <div className="heading"><h2>Forecast review · {timeframe}</h2><small>Predicted vs actual · {mode}</small></div>
+  {error?<p role="alert">{error}</p>:!ready?<p>Loading completed forecasts…</p>:!review?<p>No fully completed {mode==='compare'?'matched original and optimized':'recorded'} five-candle forecast available yet.</p>:<>
+   <div style={{display:'flex',flexWrap:'wrap',alignItems:'center',gap:12,margin:'10px 0'}}>
+    <label>Forecast window <select value={windows.some(w=>w.origin===selected)?selected:''} onChange={e=>setSelected(e.target.value)}><option value="">Latest completed</option>{windows.map(w=><option key={w.origin} value={w.origin}>{date(w.origin)}</option>)}</select></label>
+    <small>{windows.length} recent completed {windows.length===1?'window':'windows'} · 5/5 steps</small>
+   </div>
+   <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>{series.map(v=><small key={v.key} style={{color:v.color}}>● {v.label}</small>)}</div>
+   <svg viewBox="0 0 510 155" width="100%" role="img" aria-label="Recorded predicted and verified actual closes for five completed forecast steps">
+    {[0,1,2].map(i=>{const p=hi+pad-(hi-lo+2*pad)*i/2;return <g key={i}><line x1="16" x2="412" y1={y(p)} y2={y(p)} stroke="#354154" strokeDasharray="3 5"/><text x="425" y={y(p)+3} fontSize="10" fill="#8996a9">{fmt(p)}</text></g>})}
+    {series.map(v=><g key={v.key}><polyline points={review.steps.map((s,i)=>x(i)+','+y(s[v.key])).join(' ')} fill="none" stroke={v.color} strokeWidth="1.8" strokeLinejoin="round"/>{review.steps.map((s,i)=><circle key={i} cx={x(i)} cy={y(s[v.key])} r="2.8" fill={v.color}><title>{v.label} · +{s.horizon} · {date(s.target)} · {fmt(s[v.key])}</title></circle>)}</g>)}
+    {review.steps.map((s,i)=><text key={i} x={x(i)} y="137" textAnchor={i===0?'start':i===4?'end':'middle'} fontSize="9" fill="#8996a9">+{s.horizon} · {clock(s.target)}</text>)}
+   </svg>
+   <div style={{display:'flex',flexWrap:'wrap',gap:20}}>{series.filter(v=>v.key!=='actual').map(v=><div key={v.key}><small style={{color:v.color}}>{v.label}</small><div>MAE {fmt(review.metrics[v.key]?.mae)} USD/oz · +5 error {fmt(review.metrics[v.key]?.last_step_error)} USD/oz</div><small>+5 direction {review.metrics[v.key]?.direction_hit?'correct':'incorrect'}</small></div>)}</div>
+   <small style={{display:'block',marginTop:8}}>Origin: {date(review.origin)} · Last completed: {date(review.completed_at)} · Baseline MAE: {fmt(review.baseline_mae)} USD/oz{review.model_created_at?' · Ridge version saved '+date(review.model_created_at):''}</small>
+   <small>Recorded before outcome; exact verified actual closes. Review is retrospective, not the current outlook. No backtest or synthetic actuals are substituted.</small>
+  </>}
+ </section>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -299,6 +343,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {showRidge&&<><small style={{color:'#20c997'}}>Optimized Ridge · shadow</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{ridge.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
   {mode!=='optimized'&&!usable&&<p>Original forecast unavailable · {frame.status}</p>}
   {mode!=='original'&&!ridgeReady&&<p>Optimized forecast unavailable · {ridgeStatus}</p>}
+  <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
