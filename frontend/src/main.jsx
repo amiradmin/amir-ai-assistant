@@ -444,6 +444,41 @@ function KalmanDirectionalResearch({timeframe}){
  </details>;
 }
 
+function KalmanFeatureResearch({timeframe}){
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cost,setCost]=useState('2'),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-features?timeframe='+encodeURIComponent(timeframe)+'&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Feature research API returned '+response.status);
+   const data=await response.json();
+   if(!c.signal.aborted&&data.timeframe===timeframe)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const chosen=result?.selected?.find(v=>v.horizon===horizon);
+ return <details style={{marginTop:14}}><summary>Market Feature Intelligence V1 · paired OHLCV research · {timeframe}</summary>
+  <p>Compare close-only V1 against all enhanced features and five individual feature-group additions on identical eligible origins. Requires 51 consecutive closed candles; validation selects the feature set, not the final test.</p>
+  <label>Assumed round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} onChange={e=>setCost(e.target.value)} disabled={busy}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating seven feature sets…':'Run feature comparison'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.samples} matched windows · {result.v1_eligible} V1 eligible · {result.excluded??'—'} excluded</p>
+   {result.experiments&&<><label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+    <p>Validation-selected feature set: <strong>{chosen?.selected??'—'}</strong> · test Brier {num(chosen?.result?.brier)} versus V1 {num(chosen?.v1_brier)}</p>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Feature set','Model','Validation Brier','Test Brier','Baseline Brier','Signals','Signal coverage','Active accuracy','Net bps/origin'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Object.entries(result.experiments).map(([name,v])=>{const row=v.stats?.find(r=>r.horizon===horizon);return <tr key={name}><td>{name}{chosen?.selected===name?' · selected':''}</td><td>{row?.model??'—'}</td><td>{num(row?.validation_brier)}</td><td>{num(row?.brier)}</td><td>{num(row?.baseline_brier)}</td><td>{row?.policy?.signals??'—'}</td><td>{pct(row?.policy?.coverage)}</td><td>{pct(row?.policy?.directional_accuracy)}</td><td>{num(row?.policy?.mean_net_bps_per_origin)}</td></tr>})}</tbody></table></div>
+    <small>{result.note} Hypothetical overlapping close-to-close observations, not executable strategy returns.</small>
+   </>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -529,6 +564,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
   <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
   <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
+  <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
