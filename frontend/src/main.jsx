@@ -708,6 +708,36 @@ function KalmanFeatureSelection(){
  </details>;
 }
 
+function DirectionalShadowMonitor(){
+ const [data,setData]=useState(null),[error,setError]=useState('');
+ useEffect(()=>{
+  let stopped=false;let controller=null;let timer=null;
+  async function poll(){
+   controller=new AbortController();
+   try{
+    const response=await fetch('/api/directional-shadow',{cache:'no-store',signal:controller.signal});
+    if(!response.ok)throw Error('Shadow API returned '+response.status);
+    const value=await response.json();if(!stopped){setData(value);setError('')}
+   }catch(e){if(!stopped){setError(e.message)}}
+   finally{if(!stopped)timer=setTimeout(poll,15000)}
+  }
+  poll();return()=>{stopped=true;controller?.abort();clearTimeout(timer)};
+ },[]);
+ const num=v=>Number.isFinite(v)?v.toFixed(5):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const stale=data?.monitor?.checked_at&&Date.now()-Date.parse(data.monitor.checked_at)>120000;
+ return <details style={{marginTop:14}}><summary>Forward Shadow Intelligence V1 · M15 +75m · {stale?'STALE MONITOR':data?.status??'Loading'}</summary>
+  <p>Research only. Forecasts are recorded before outcomes and never sent to order execution.</p>
+  {error&&<p role="alert">{error}</p>}
+  {data&&<><p>Worker: {data.status} · last check {data.monitor?.checked_at??'—'}</p>
+   {data.version&&<><p>Model version: {data.version.id} · trained {data.version.created_at} · data cutoff {data.version.target_end}</p><p>Training origins: {data.version.metadata.samples} · feature selection: {JSON.stringify(data.version.metadata.selected)}</p></>}
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Issued','Pending','Evaluated','Active signals','Active accuracy','Net bps/signal','Brier','Brier change (last 50)'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{(data.stats??[]).map(v=><tr key={v.model}><td>{v.model}</td><td>{v.issued}</td><td>{v.pending}</td><td>{v.all?.n??0}</td><td>{v.all?.policy?.signals??0}</td><td>{pct(v.all?.policy?.directional_accuracy)}</td><td>{num(v.all?.policy?.mean_net_bps)}</td><td>{num(v.all?.brier)}</td><td>{num(v.current?.deterioration)}</td></tr>)}</tbody></table></div>
+   <details><summary>Latest recorded cohort</summary><div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origin','Target','DOWN','NEUTRAL','UP','Research action','Expected bps','Actual'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{(data.latest??[]).map(v=><tr key={v.model}><td>{v.model}</td><td>{v.origin}</td><td>{v.target}</td>{(v.probabilities??[]).map((p,i)=><td key={i}>{pct(p)}</td>)}<td>{v.action===1?'BUY':v.action===-1?'SELL':'WAIT'}</td><td>{num(v.expected_bps)}</td><td>{num(v.actual)}</td></tr>)}</tbody></table></div></details>
+   <small>Non-overlapping signal statistics per model; historical close-to-close estimates, not executed returns. Brier deterioration compares two groups of 50 evaluated forecasts within the current model version.</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -799,6 +829,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanDirectionalV2/>}
   {timeframe==="M15"&&<KalmanEnsemble/>}
   {timeframe==="M15"&&<KalmanFeatureSelection/>}
+  {timeframe==="M15"&&<DirectionalShadowMonitor/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
