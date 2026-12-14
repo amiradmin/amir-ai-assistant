@@ -297,6 +297,35 @@ function KalmanLiveLearningMonitor({timeframe,result}){
  </details>;
 }
 
+function KalmanAdaptiveResearch({timeframe}){
+ const [result,setResult]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ async function run(){
+  controller.current?.abort();
+  const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const response=await fetch('/api/kalman-adaptive?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Adaptive research API unavailable');
+   const data=await response.json();
+   if(!c.signal.aborted&&data.timeframe===timeframe)setResult(data);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}
+  finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const percent=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Adaptive Kalman noise · historical research · {timeframe}</summary>
+  <p>Separate challenger: causal fast/slow volatility estimates adjust Q and R within bounded limits. Existing live Kalman and Ridge forecasts remain unchanged.</p>
+  <button type="button" disabled={busy} onClick={run}>{busy?'Evaluating…':'Run paired historical evaluation'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {result&&<><p>{result.status.replaceAll('_',' ')} · {result.bars} candles · {result.samples} paired windows</p>
+   {result.stats&&<><p>{result.calibration_n} calibration windows · {result.test_n} chronological holdout windows · nominal interval 80%</p>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Fixed MAE','Adaptive MAE','Baseline MAE','Fixed direction','Adaptive direction','Static coverage','Volatility coverage','Static width','Volatility width'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.stats.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{fmt(v.fixed_mae)}</td><td>{fmt(v.adaptive_mae)}</td><td>{fmt(v.baseline_mae)}</td><td>{fmt(v.fixed_accuracy)}%</td><td>{fmt(v.adaptive_accuracy)}%</td><td>{percent(v.static_coverage)}</td><td>{percent(v.volatility_coverage)}</td><td>{fmt(v.static_mean_width)}</td><td>{fmt(v.volatility_mean_width)}</td></tr>)}</tbody></table></div>
+    <small>Static and volatility-scaled intervals use the same adaptive point forecasts; only interval scaling differs. Width and MAE are in price units. Research only; no live promotion.</small></>}
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -374,6 +403,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   </details>}
   <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
+  <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
