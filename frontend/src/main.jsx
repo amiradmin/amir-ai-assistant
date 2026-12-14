@@ -326,6 +326,54 @@ function KalmanAdaptiveResearch({timeframe}){
  </details>;
 }
 
+function KalmanRegimeMonitor({timeframe}){
+ const [current,setCurrent]=useState(null),[research,setResearch]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[researchError,setResearchError]=useState(''),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>{
+  let active=true,pending=false;const c=new AbortController();
+  async function poll(){
+   if(pending)return;pending=true;
+   try{
+    const response=await fetch('/api/kalman-regime?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('Regime API unavailable');
+    const data=await response.json();
+    if(active&&data.timeframe===timeframe){setCurrent(data.current);setError('')}
+   }catch(e){if(active){setCurrent(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);
+  return()=>{active=false;c.abort();clearInterval(timer);controller.current?.abort()};
+ },[timeframe]);
+ async function run(){
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setResearch(null);setResearchError('');
+  try{
+   const response=await fetch('/api/kalman-regime/research?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('Regime research unavailable');
+   const data=await response.json();
+   if(!c.signal.aborted&&data.timeframe===timeframe)setResearch(data);
+  }catch(e){if(!c.signal.aborted)setResearchError(e.message)}finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const label=v=>v?.replaceAll('_',' ')??'LOADING';
+ const color=current?.regime==='BULLISH_TREND'?'#20c997':current?.regime==='BEARISH_TREND'?'#f05268':'#e5b844';
+ return <section style={{margin:'14px 0',padding:'12px 0',borderTop:'1px solid #354154'}}>
+  <div className="heading"><h3>Market regime · {timeframe}</h3><strong style={{color}}>{label(current?.regime)}</strong></div>
+  {error&&<p role="alert">{error}</p>}
+  {Number.isFinite(current?.volatility_ratio)&&<div style={{display:'flex',gap:20,flexWrap:'wrap'}}><small>Recent/reference volatility: {fmt(current.volatility_ratio)}×</small><small>Directional efficiency: {fmt(100*current.efficiency)}%</small><small>Net trend: {current.trend}</small><small>Origin: {new Date(current.origin*1000).toLocaleString()}</small></div>}
+  {current?.required&&<small>Verified history requirement: {current.available}/{current.required} candles</small>}
+  <small style={{display:'block',marginTop:8}}>Rule-based regime classification, not a buy/sell signal. Volatility states take precedence over trend labels.</small>
+  <details style={{marginTop:12}}><summary>Regime-specific forecast research</summary>
+   <p>Paired fixed Kalman and historical Ridge forecasts on a purged chronological holdout. This Ridge is fitted for research, not the saved live model.</p>
+   <button type="button" disabled={busy} onClick={run}>{busy?'Evaluating…':'Run regime evaluation'}</button>
+   {researchError&&<p role="alert">{researchError}</p>}
+   {research&&<><p>{label(research.status)} · {research.samples} paired windows · {research.test_n??0} holdout samples</p>
+    {research.groups&&<><label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
+     <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Samples','Fixed MAE','Ridge MAE','Baseline MAE','Fixed direction','Ridge direction','Sample status'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{research.groups.map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.n}</td><td>{fmt(v?.fixed.mae)}</td><td>{fmt(v?.ridge.mae)}</td><td>{fmt(v?.baseline_mae)}</td><td>{v?fmt(v.fixed.accuracy)+'%':'—'}</td><td>{v?fmt(v.ridge.accuracy)+'%':'—'}</td><td>{g.sufficient?'Research sample':'Small sample'}</td></tr>})}</tbody></table></div>
+     <small>Minimum 30 samples per regime for descriptive comparison, not proof of a trading edge. No automatic model selection.</small></>}
+   </>}
+  </details>
+ </section>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -408,6 +456,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
   <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
+  <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
