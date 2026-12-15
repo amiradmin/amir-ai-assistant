@@ -910,6 +910,45 @@ function KalmanDQNV5Research(){
  </details>;
 }
 
+function KalmanResearchPages({timeframe}){
+ const [page,setPage]=useState(0);
+ const labels=timeframe==="M15"?["Market regime","Directional research","Reinforcement learning","Multi-timeframe"]:["Market regime","Directional research"];
+ const current=Math.min(page,labels.length-1);
+ return <section style={{margin:'16px 0',padding:'12px 0',borderTop:'1px solid #354154'}}>
+  <div className="heading"><h3>Kalman research sections</h3><small>Page {current+1} of {labels.length}</small></div>
+  <nav aria-label="Kalman research pagination" style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',margin:'10px 0'}}>
+   <button type="button" disabled={current===0} onClick={()=>setPage(current-1)}>Previous</button>
+   {labels.map((label,i)=><button type="button" key={label} aria-current={current===i?'page':undefined} onClick={()=>setPage(i)} style={current===i?{background:'#214c79',borderColor:'#5696e0',color:'#fff'}:{}}>{i+1}. {label}</button>)}
+   <button type="button" disabled={current===labels.length-1} onClick={()=>setPage(current+1)}>Next</button>
+  </nav>
+  <div key="0" hidden={current!==0} style={current!==0?{display:'none'}:undefined}>
+  <KalmanAdaptiveResearch key={"KalmanAdaptiveResearch-"+timeframe} timeframe={timeframe}/>
+  <KalmanRegimeMonitor key={"KalmanRegimeMonitor-"+timeframe} timeframe={timeframe}/>
+  <KalmanRegimeSpecialists key={"KalmanRegimeSpecialists-"+timeframe} timeframe={timeframe}/>
+  </div>
+  <div key="1" hidden={current!==1} style={current!==1?{display:'none'}:undefined}>
+  <KalmanDirectionalResearch key={"KalmanDirectionalResearch-"+timeframe} timeframe={timeframe}/>
+  <KalmanFeatureResearch key={"KalmanFeatureResearch-"+timeframe} timeframe={timeframe}/>
+  <KalmanWalkforward key={"KalmanWalkforward-"+timeframe} timeframe={timeframe}/>
+  {timeframe==="M15"&&<KalmanWalkforwardV2/>}
+  {timeframe==="M15"&&<KalmanDirectionalV2/>}
+  {timeframe==="M15"&&<KalmanEnsemble/>}
+  {timeframe==="M15"&&<KalmanFeatureSelection/>}
+  {timeframe==="M15"&&<DirectionalShadowMonitor/>}
+  </div>
+  {timeframe==="M15"&&<div key="2" hidden={current!==2} style={current!==2?{display:'none'}:undefined}>
+  {timeframe==="M15"&&<KalmanBanditResearch/>}
+  {timeframe==="M15"&&<KalmanQLearningResearch/>}
+  {timeframe==="M15"&&<KalmanDQNResearch/>}
+  {timeframe==="M15"&&<KalmanDQNV4Research/>}
+  {timeframe==="M15"&&<KalmanDQNV5Research/>}
+  </div>}
+  {timeframe==="M15"&&<div key="3" hidden={current!==3} style={current!==3?{display:'none'}:undefined}>
+  {timeframe==="M15"&&<KalmanMultiframeResearch/>}
+  </div>}
+ </section>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -991,23 +1030,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   </details>}
   <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
-  <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
-  <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
-  <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanWalkforward key={timeframe} timeframe={timeframe}/>
-  {timeframe==="M15"&&<KalmanWalkforwardV2/>}
-  {timeframe==="M15"&&<KalmanDirectionalV2/>}
-  {timeframe==="M15"&&<KalmanEnsemble/>}
-  {timeframe==="M15"&&<KalmanFeatureSelection/>}
-  {timeframe==="M15"&&<DirectionalShadowMonitor/>}
-  {timeframe==="M15"&&<KalmanBanditResearch/>}
-  {timeframe==="M15"&&<KalmanQLearningResearch/>}
-  {timeframe==="M15"&&<KalmanDQNResearch/>}
-  {timeframe==="M15"&&<KalmanDQNV4Research/>}
-  {timeframe==="M15"&&<KalmanDQNV5Research/>}
-  {timeframe==="M15"&&<KalmanMultiframeResearch/>}
+  <KalmanResearchPages key={timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
