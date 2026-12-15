@@ -142,3 +142,6 @@ urlpatterns += [path("kalman-dqn/v5",dqn_v5_research)]
 
 from .kalman_rl_forward import performance as kalman_rl_forward_performance
 urlpatterns += [path("kalman-rl-forward",kalman_rl_forward_performance)]
+
+from .kalman_bandit import residual_v6_research
+urlpatterns += [path("kalman-dqn/v6",residual_v6_research)]
