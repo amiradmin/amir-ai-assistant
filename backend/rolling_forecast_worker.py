@@ -4,6 +4,7 @@ from datetime import datetime,timezone,timedelta
 from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
+from assistant.rolling_ridge import KEY as RIDGE_KEY,forecast as ridge_forecast
 from assistant.rolling_ensemble import KEY,WINDOW as LEARN_WINDOW,weights,blend
 SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
  version TEXT NOT NULL,frame TEXT NOT NULL CHECK(frame IN ('M5','M15')),
@@ -57,6 +58,15 @@ def cycle():
             w=weights(history_rows)
             r["predictions"][KEY]=blend(r["predictions"],w)
             r["learning"]=dict(n=len(history_rows),weights=w,phase=origin%FRAMES[frame]//60,cutoff=cutoff.isoformat())
+        if conn.execute("SELECT to_regclass('rolling_ridge_artifact')").fetchone()[0]:
+            artifact=conn.execute("SELECT artifact_id,payload FROM rolling_ridge_artifact WHERE created_at<=%s ORDER BY created_at DESC LIMIT 1",(o,)).fetchone()
+            if artifact and artifact[1]["data_end"]<=origin:
+                try:
+                    prices=[ridge_forecast(artifact[1],history,origin,frame,r["horizon"]) for frame,r in rows]
+                    for (_,r),p in zip(rows,prices):
+                        r["predictions"][RIDGE_KEY]=p
+                        r["learning"]["ridge_artifact"]=artifact[0]
+                except (ValueError,KeyError,ArithmeticError):logging.exception("Rolling Ridge inference unavailable")
         issued=conn.execute("SELECT clock_timestamp()").fetchone()[0]
         if not o<=issued<o+timedelta(seconds=60):monitor(conn,"MISSED_ISSUE_WINDOW",**info);return
         for frame,r in rows:
