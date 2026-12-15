@@ -3,7 +3,7 @@ import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 import {replayStrategies} from './strategyBacktest.js';
 import TradingJournal from './TradingJournal.jsx';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
-const endpoints={modelComparison:'/api/model-comparison?timeframe=M15',retraining:'/api/retraining',strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
+const endpoints={marketDrift:'/api/market-drift?timeframe=M15',modelComparison:'/api/model-comparison?timeframe=M15',retraining:'/api/retraining',strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
 const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
@@ -331,6 +331,18 @@ function ModelComparison({item,now}){
  {Object.entries(selected?.reviews??{}).map(([k,v])=><div key={k} style={{border:'1px solid #354154',borderRadius:8,padding:12,marginBottom:8}}><div className="heading"><strong>{words(k)}</strong><span>{words(v.status)}</span></div><p>{v.n} nonoverlapping observations · {v.days} dates · improved dates {pct(v.positive_day_fraction)}</p><p>{v.reasons.map(words).join(' · ')||'Descriptive review gates passed; manual review required.'}</p><div className="dc-table"><table><thead><tr><th>Model</th><th>MAE bps</th><th>Direction accuracy</th><th>Net proxy bps/origin</th></tr></thead><tbody>{Object.entries(v.metrics).map(([name,z])=><tr key={name}><td>{words(name)}</td><td>{fmt(z.mae_bps)}</td><td>{pct(z.direction_accuracy)}</td><td>{fmt(z.net_bps_per_origin)}</td></tr>)}</tbody></table></div></div>)}
  <small>{data?.note??'Awaiting first candidate.'} A review-eligible result is not proof of statistical significance or permission to replace a model.</small></section>;
 }
+function MarketDrift({item,now}){
+ const data=item?.data,m=data?.monitor,age=now-Date.parse(m?.checked_at),ready=!item?.error&&Number.isFinite(age)&&age>=-5000&&age<=180000;
+ const checks=m?.checks??[],labels={...Object.fromEntries(STRATEGIES),data_quality:'Data quality',volatility:'Volatility',regime:'Market regime'};
+ const label=k=>labels[k]??words(k);
+ const detail=c=>c.name==='data_quality'?(c.available??0)+' / '+c.required+' consecutive bars; age '+fmt(c.latest_close_age_seconds)+' s':c.status==='INSUFFICIENT_EVIDENCE'?(c.n??0)+' / '+(c.required??'—')+' observations':c.name==='volatility'?'Volatility ratio '+fmt(c.ratio)+'; recent '+fmt(c.recent_bps)+' bps':c.name==='regime'?'Distribution distance '+fmt(c.distance):c.recent_mae_bps!==undefined?'MAE '+fmt(c.baseline_mae_bps)+' → '+fmt(c.recent_mae_bps)+' bps; excess vs last price '+fmt(c.baseline_excess_bps)+' → '+fmt(c.recent_excess_bps):'Net expectancy '+fmt(c.baseline_net_bps)+' → '+fmt(c.recent_net_bps)+' bps';
+ return <section className="panel" id="market-drift"><div className="heading"><div><h2>V20 · Market drift detection</h2><p>M15 · monitoring only · checks every 60 seconds</p></div><strong>{item?.error?'API unavailable':!ready?'Awaiting fresh worker heartbeat':words(m.status)}</strong></div>
+ <div className="dc-grid">{[['Drift flags',ready&&m.status==='MONITORING'?m.drift_count:'—'],['Insufficient evidence',ready&&m.status==='MONITORING'?checks.filter(c=>c.status==='INSUFFICIENT_EVIDENCE').length:'—'],['Source artifact',m?.artifact_id?.slice(0,12)??'None'],['Last check',stamp(m?.checked_at)],['Retraining trigger','Disabled']].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
+ <div className="dc-table"><table><thead><tr><th>Monitor</th><th>Status</th><th>Evidence</th></tr></thead><tbody>{checks.map(c=><tr key={c.name}><td>{label(c.name)}</td><td>{words(c.status)}</td><td>{detail(c)}</td></tr>)}</tbody></table></div>
+ <h3>Regime distribution</h3><div className="dc-table"><table><thead><tr><th>Regime</th><th>Baseline 192 observations</th><th>Recent 48 observations</th></tr></thead><tbody>{Array.from(new Set([...Object.keys(checks.find(c=>c.name==='regime')?.baseline??{}),...Object.keys(checks.find(c=>c.name==='regime')?.recent??{})])).map(k=>{const c=checks.find(v=>v.name==='regime');return <tr key={k}><td>{words(k)}</td><td>{pct(c.baseline[k]??0)}</td><td>{pct(c.recent[k]??0)}</td></tr>})}</tbody></table></div>
+ <h3>Persistent status transitions</h3><div className="dc-table"><table><thead><tr><th>Time</th><th>Monitor / artifact</th><th>Status</th></tr></thead><tbody>{(data?.events??[]).map(e=><tr key={e.id}><td>{stamp(e.created_at)}</td><td title={e.scope}>{e.scope.length>36?e.scope.slice(0,36)+'…':label(e.scope)}</td><td>{words(e.status)}</td></tr>)}</tbody></table></div>
+ <small>{data?.note??'Awaiting worker.'} STABLE means no configured threshold crossed, not proof of stationary markets. A stale market may be a scheduled closure; no execution changes are made.</small></section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -395,6 +407,7 @@ export default function DecisionCenter({onNavigate}){
   <TradingJournal manualPlan={manualPlan} chartFrame={chartFrame}/>
   <Retraining item={s.retraining} now={now}/>
   <ModelComparison item={s.modelComparison} now={now}/>
+  <MarketDrift item={s.marketDrift} now={now}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
