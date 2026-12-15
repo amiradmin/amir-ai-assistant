@@ -193,3 +193,6 @@ urlpatterns += [path("live-chart/quote",live_chart_quote)]
 
 from .live_chart import candles as live_chart_candles
 urlpatterns += [path("live-chart/candles",live_chart_candles)]
+
+from .chart_positions import positions as chart_positions
+urlpatterns += [path("chart-positions",chart_positions)]
