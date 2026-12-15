@@ -1,6 +1,6 @@
 import React,{useEffect,useState,useRef} from 'react';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
-const endpoints={source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=180&kalman=1']))};
+const endpoints={source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
 const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
@@ -41,7 +41,32 @@ function matches(r,origin,ref,h,now,step=900000){
  return !!r&&Date.parse(r.origin)===origin&&Date.parse(r.target)===origin+h*step&&Date.parse(r.issued_at)>=origin&&Date.parse(r.issued_at)<=now&&Date.parse(r.issued_at)<origin+step&&r.reference===ref;
 }
 function Metric({label,value,detail}){return <div className="metric"><small>{label}</small><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>}
+const TECH=[['sr','Support / resistance','#a78bfa'],['ema20','EMA 20','#f5a623'],['ema50','EMA 50','#c084fc'],['ema200','EMA 200','#60a5fa']];
+function technicalSeries(bars,step){
+ const periods=[20,50,200],state=periods.map(p=>({p,n:0,sum:0,value:null})),out=[];
+ let prev=null;
+ for(const b of bars){
+  if(prev!==null&&b.time-prev!==step||b.source!=='ea_utc')for(const q of state){q.n=0;q.sum=0;q.value=null}
+  const row={};
+  if(b.source==='ea_utc')for(const q of state){
+   q.n++;
+   if(q.n<=q.p){q.sum+=b.close;if(q.n===q.p)q.value=q.sum/q.p}
+   else q.value+=(b.close-q.value)*2/(q.p+1);
+   row['ema'+q.p]=q.value;
+  }
+  out.push(row);prev=b.time;
+ }
+ return out;
+}
+function priorLevels(bars,end,step){
+ const window=bars.slice(Math.max(0,end-21),end),last=window.at(-1);
+ if(window.length!==21||window.some((b,i)=>b.source!=='ea_utc'||(i&&b.time-window[i-1].time!==step)))return [];
+ const prior=window.slice(0,-1);
+ return [['Support',Math.min(...prior.map(b=>b.low)),'#34d399'],['Resistance',Math.max(...prior.map(b=>b.high)),'#fb7185']];
+}
 function Outlook({bars,rows,setup,overlays,missing,tf,now}){
+ const [tech,setTech]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('decision-center-tech-v1')||'{}');return {sr:v.sr!==false,ema20:v.ema20!==false,ema50:v.ema50===true,ema200:v.ema200===true}}catch{return {sr:true,ema20:true,ema50:false,ema200:false}}});
+ function toggleTech(key,on){setTech(v=>{const next={...v,[key]:on};try{localStorage.setItem('decision-center-tech-v1',JSON.stringify(next))}catch{}return next})}
  const [count,setCount]=useState(48),[anchor,setAnchor]=useState(null),[cursor,setCursor]=useState(null);
  const drag=useRef(null),svgRef=useRef(null),copyTimer=useRef(null),copyAttempt=useRef(0);
  const [copyStatus,setCopyStatus]=useState('');
@@ -59,7 +84,10 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const reference=history.at(-1).close,prices=atLatest&&rows.length===5?rows.map(r=>r.decision.v9_price):[];
  const visibleOverlays=atLatest?overlays:[];
  const levels=atLatest&&setup?.action?[['Entry low',setup.entry_low,'#76a5ef'],['Entry high',setup.entry_high,'#76a5ef'],['Stop',setup.stop,'#f05268'],['Target',setup.target,'#20c997']]:[];
- const all=[...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
+ const techRows=technicalSeries(valid.slice(0,end),frames[tf]).slice(start,end);
+ const structure=priorLevels(valid,end,frames[tf]);
+ const emaLines=TECH.slice(1).map(([key,label,color])=>({key,label,color,values:techRows.map(v=>v[key]??null)}));
+ const all=[...emaLines.filter(v=>tech[v.key]).flatMap(v=>v.values),...(tech.sr?structure.map(v=>v[1]):[]),...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
  const min=Math.min(...all),max=Math.max(...all),pad=Math.max((max-min)*.08,.01),lo=min-pad,hi=max+pad;
  const split=atLatest?754:900,dx=30,span=split-14,bodyWidth=Math.max(2,Math.min(12,span/Math.max(1,history.length)*.62));
  const y=p=>20+(hi-p)/(hi-lo)*240,x=i=>14+i*span/Math.max(1,history.length-1);
@@ -67,7 +95,11 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const inPlot=p=>!!p&&p.x>=14&&p.x<=(atLatest?915:split)&&p.y>=20&&p.y<=260;
  async function copyPrice(p){
   if(!inPlot(p))return;
-  const price=priceAt(p).toFixed(2),attempt=++copyAttempt.current;
+  return copyExact(priceAt(p));
+ }
+ async function copyExact(value){
+  if(!Number.isFinite(value))return;
+  const price=value.toFixed(2),attempt=++copyAttempt.current;
   clearTimeout(copyTimer.current);setCopyStatus('');
   try{
    if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
@@ -84,6 +116,11 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const remaining=atLatest&&history.at(-1).source==='ea_utc'?((history.at(-1).time+2*frames[tf])*1000-now):null;
  const countdown=remaining!==null&&remaining>=0&&remaining<=frames[tf]*1000?Math.floor(remaining/60000)+':'+String(Math.floor(remaining/1000)%60).padStart(2,'0'):'Awaiting current data';
  return <><div className="dc-controls"><button onClick={()=>zoom(.8)} aria-label="Zoom in">− bars / Zoom in</button><button onClick={()=>zoom(1.25)} aria-label="Zoom out">+ bars / Zoom out</button><button disabled={start===0} onClick={()=>pan(-Math.max(1,Math.round(count/4)))}>← Earlier</button><button disabled={atLatest} onClick={()=>pan(Math.max(1,Math.round(count/4)))}>Later →</button><button onClick={()=>{setAnchor(null);setCount(48);setCursor(null)}}>Reset / Latest</button><small>{history.length} of {n} bars · {atLatest?'Latest':'Historical view'} · Next close: {countdown}</small></div>
+ <div className="dc-controls">{TECH.map(([key,label,color])=><label key={key} style={{color}}><input type="checkbox" checked={tech[key]} onChange={e=>toggleTech(key,e.target.checked)}/> {label}</label>)}</div>
+ <div className="dc-controls" aria-label="Technical indicator values">
+ {tech.sr&&(structure.length?structure.map(([label,p,color])=><button key={label} style={{color}} onClick={()=>void copyExact(p)}>{label} {fmt(p)} · Copy</button>):<small>Support / resistance: need 21 consecutive verified bars</small>)}
+ {emaLines.filter(v=>tech[v.key]).map(v=><small key={v.key} style={{color:v.color}}>{v.label}: {Number.isFinite(v.values.at(-1))?fmt(v.values.at(-1)):'Warming up / data gap'}</small>)}
+ </div>
  <small>Scroll to zoom · Shift-scroll or drag to pan · Click chart to copy crosshair price</small>
  <svg ref={svgRef} viewBox="0 0 1000 300" width="100%" role="img" aria-label={tf+" candles and experimental forecast overlays"} style={{touchAction:'pan-y',cursor:'crosshair'}}
  onPointerDown={e=>{if(e.button!==0||!e.isPrimary)return;const p=point(e);if(!inPlot(p))return;drag.current={x:p.x,end,count,clientX:e.clientX,clientY:e.clientY,id:e.pointerId,moved:false,pixelsPerBar:span/Math.max(1,history.length-1)};e.currentTarget.setPointerCapture(e.pointerId)}}
@@ -91,6 +128,8 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  onPointerUp={e=>{const d=drag.current;if(!d||d.id!==e.pointerId)return;drag.current=null;const p=point(e);if(!d.moved&&Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<=5&&inPlot(p)){setCursor(p);void copyPrice(p)}}} onPointerCancel={()=>{drag.current=null;setCursor(null)}} onLostPointerCapture={()=>{drag.current=null}} onPointerLeave={()=>{if(!drag.current)setCursor(null)}}>
   {[0,1,2,3,4].map(i=>{const p=hi-(hi-lo)*i/4;return <g key={i}><line x1="10" x2="915" y1={y(p)} y2={y(p)} stroke="#8996a9" opacity=".23"/><text x="920" y={y(p)+4} fontSize="12" fill="currentColor">{fmt(p)}</text></g>})}
   {history.map((b,i)=>{const c=b.close>=b.open?'#20c997':'#f05268';return <g key={b.time}><line x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} stroke={c}/><rect x={x(i)-bodyWidth/2} y={Math.min(y(b.open),y(b.close))} width={bodyWidth} height={Math.max(1,Math.abs(y(b.open)-y(b.close)))} fill={c}/></g>})}
+  {tech.sr&&structure.map(([label,p,color])=><g key={label} pointerEvents="none"><line x1="14" x2={atLatest?915:split} y1={y(p)} y2={y(p)} stroke={color} strokeWidth="1.4" strokeDasharray="7 4"/><text x="20" y={y(p)-4} fontSize="11" fill={color}>{label} {fmt(p)}</text></g>)}
+  {emaLines.filter(v=>tech[v.key]).map(line=>{const segments=[];line.values.forEach((v,i)=>{if(!Number.isFinite(v))return;if(i===0||!Number.isFinite(line.values[i-1]))segments.push([]);segments.at(-1).push(x(i)+','+y(v))});return <g key={line.key} pointerEvents="none">{segments.map((points,i)=><polyline key={i} points={points.join(' ')} stroke={line.color} strokeWidth="1.5" fill="none"/>)}</g>})}
   <line x1={split} x2={split} y1="8" y2="268" stroke="currentColor" opacity=".5" strokeDasharray="4 4"/>
   {levels.map(([label,p,c])=><g key={label}><line x1={split} x2="915" y1={y(p)} y2={y(p)} stroke={c} strokeDasharray="4 3"/><title>{label}: {fmt(p)}</title></g>)}
   {prices.length===5&&<><polyline points={[reference,...prices].map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="2" strokeDasharray="4 3"/>{prices.map((p,i)=>{const prev=i?prices[i-1]:reference,c=rows[i].decision.action===1?'#20c997':rows[i].decision.action===-1?'#f05268':'#8996a9';return <g key={i}><rect x={split+(i+1)*dx-5} y={Math.min(y(prev),y(p))} width="10" height={Math.max(2,Math.abs(y(prev)-y(p)))} fill={c} opacity=".7"/><title>+{i+1} · {fmt(p)} · {action(rows[i].decision.action)}</title><text x={split+(i+1)*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i+1}</text></g>})}</>}
@@ -99,7 +138,7 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
   {!prices.length&&visibleOverlays.length>0&&[1,2,3,4,5].map(i=><text key={i} x={split+i*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i}</text>)}
   <text x="14" y="286" fill="currentColor" fontSize="12">Closed {tf} candles</text>
   {cursor&&cursor.x>=14&&cursor.x<=915&&cursor.y>=20&&cursor.y<=260&&<g pointerEvents="none"><line x1={cursor.x} x2={cursor.x} y1="8" y2="268" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><line x1="10" x2="915" y1={cursor.y} y2={cursor.y} stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><rect x="918" y={cursor.y-10} width="80" height="20" rx="3" fill="#354154"/><text x="922" y={cursor.y+4} fill="#fff" fontSize="12">{fmt(priceAt(cursor))}</text></g>}
- </svg><div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div><div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div></>;
+ </svg><div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div><div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div><small>Support/resistance = prior 20 completed highs/lows, excluding the selected final candle. EMA uses an SMA seed and resets on missing or unverified bars. Values are calculated only through the visible window end; not trade signals.</small></>;
 }
 export default function DecisionCenter({onNavigate}){
  const [chartFrame,setChartFrame]=useState(()=>{try{const tf=localStorage.getItem('decision-center-chart-frame');return Object.hasOwn(frames,tf)?tf:'M15'}catch{return 'M15'}});
@@ -140,7 +179,7 @@ export default function DecisionCenter({onNavigate}){
  const n9=group('v9')?.horizons??[],n10=group('v10')?.horizons??[];
  const summary=v12?.nonoverlap;
  return <div className="decision-center">
-  <section className="panel"><div className="heading"><div><h2>XAUUSD · V13 Decision Center</h2><p>Unified forward research · read only · no automatic execution</p></div><button onClick={refresh}>Refresh</button></div>
+  <section className="panel"><div className="heading"><div><h2>XAUUSD · V13.4 Decision Center</h2><p>Unified forward research · read only · no automatic execution</p></div><button onClick={refresh}>Refresh</button></div>
    <div className="dc-controls"><label>Expert cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core</option><option value="RIDGE_MATCHED">Matched Ridge</option></select></label><button onClick={()=>onNavigate('Kalman Filter')}>Detailed model research</button></div>
    <div className="dc-hero"><div><small>Current paper classification</small><h2 className={accepted?(plan.action===1?'green':'red'):''}>{classification}</h2><p>{reasons.join(' · ')}</p></div><div><small>Verified reference close</small><h2>{currentMarket?fmt(ref):'—'}</h2><small>{currentMarket?stamp(new Date(origin).toISOString()):'No current verified close'}</small></div></div>
    <div className="dc-grid">{[['Regime',d?words(d.regime):'—'],['BUY / SELL vote',d?pct(d.buy_score)+' / '+pct(d.sell_score):'—'],['Expected +75m close',fmt(d?.v9_price)],['Horizon alignment',d?d.alignment+'/5':'—'],['Entry zone',accepted?fmt(plan.entry_low)+' – '+fmt(plan.entry_high):'—'],['Stop loss',accepted?fmt(plan.stop):'—'],['Take profit',accepted?fmt(plan.target):'—'],['Worst net reward/risk',accepted?fmt(plan.net_rr_worst)+':1':'—'],['Expert dispersion (bps)',fmt(d?.spread_bps)],['Setup expiry',accepted?stamp(latest.entry_at):'—']].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
