@@ -1,10 +1,12 @@
 #property strict
-#property version "1.04"
+#property version "1.05"
 // Market-data collector only. No trade functions.
 input string Endpoint="http://127.0.0.1:8030/bars";
 input string CollectorToken="";
 input string LiveChartEndpoint="http://127.0.0.1:8030/live-chart/candles";
 input bool PublishLiveChart=true;
+input string TelemetryEndpoint="http://127.0.0.1:8030/ea/telemetry";
+input bool PublishPositions=true;
 input int ServerUtcOffsetMinutes=0; // 0 = LiteFinance seasonal time; 120/180 = explicit fixed offset.
 input int HistoryBars=600;
 ENUM_TIMEFRAMES frames[]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_H1,PERIOD_H4};
@@ -65,6 +67,7 @@ void OnTimer(){
       if(status==200) sent[f]=rates[0].time;
       else Print("Collector HTTP status ",status," error ",GetLastError());
    }
+   PublishAccount();
 }
 
 void PublishChart(){
@@ -95,4 +98,55 @@ void PublishChart(){
    int status=WebRequest("POST",LiveChartEndpoint,headers,800,data,result,response);
    static datetime lastLog=0;
    if(status!=200 && TimeLocal()-lastLog>=60){Print("Live chart HTTP status ",status," error ",GetLastError());lastLog=TimeLocal();}
+}
+
+string JsonString(string value){
+   StringReplace(value,"\\","\\\\");
+   StringReplace(value,"\"","\\\"");
+   StringReplace(value,"\r","\\r");
+   StringReplace(value,"\n","\\n");
+   StringReplace(value,"\t","\\t");
+   return "\""+value+"\"";
+}
+string Num(double value){return DoubleToString(value,8);}
+void PublishAccount(){
+   static ulong lastAttempt=0;
+   ulong now=GetTickCount64();
+   if(!PublishPositions || _Symbol!="XAUUSD_l" || AccountInfoString(ACCOUNT_SERVER)!="LiteFinance-MT5-Live" ||
+      !TerminalInfoInteger(TERMINAL_CONNECTED) || (lastAttempt!=0 && now-lastAttempt<5000)) return;
+   lastAttempt=now;
+   MqlTick tick={};
+   if(!SymbolInfoTick(_Symbol,tick) || tick.time<=0 || tick.bid<=0 || tick.ask<tick.bid)return;
+   int total=PositionsTotal();
+   if(total>500)return;
+   string positions="[";
+   for(int i=0;i<total;i++){
+      ulong ticket=PositionGetTicket(i);
+      if(ticket==0 || !PositionSelectByTicket(ticket))return;
+      if(i>0)positions+=",";
+      positions+="{\"ticket\":"+JsonString((string)ticket)+",\"symbol\":"+JsonString(PositionGetString(POSITION_SYMBOL))+
+       ",\"side\":"+JsonString(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY?"BUY":"SELL")+
+       ",\"volume\":"+Num(PositionGetDouble(POSITION_VOLUME))+",\"entry\":"+Num(PositionGetDouble(POSITION_PRICE_OPEN))+
+       ",\"sl\":"+Num(PositionGetDouble(POSITION_SL))+",\"tp\":"+Num(PositionGetDouble(POSITION_TP))+
+       ",\"profit\":"+Num(PositionGetDouble(POSITION_PROFIT))+"}";
+   }
+   if(PositionsTotal()!=total)return;
+   positions+="]";
+   long mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   string body="{\"account\":"+JsonString((string)AccountInfoInteger(ACCOUNT_LOGIN))+
+    ",\"server\":"+JsonString(AccountInfoString(ACCOUNT_SERVER))+",\"currency\":"+JsonString(AccountInfoString(ACCOUNT_CURRENCY))+
+    ",\"mode\":"+JsonString(mode==ACCOUNT_TRADE_MODE_REAL?"REAL":mode==ACCOUNT_TRADE_MODE_DEMO?"DEMO":"CONTEST")+
+    ",\"symbol\":"+JsonString(_Symbol)+",\"balance\":"+Num(AccountInfoDouble(ACCOUNT_BALANCE))+
+    ",\"equity\":"+Num(AccountInfoDouble(ACCOUNT_EQUITY))+",\"margin\":"+Num(AccountInfoDouble(ACCOUNT_MARGIN))+
+    ",\"free_margin\":"+Num(AccountInfoDouble(ACCOUNT_MARGIN_FREE))+",\"profit\":"+Num(AccountInfoDouble(ACCOUNT_PROFIT))+
+    ",\"bid\":"+Num(tick.bid)+",\"ask\":"+Num(tick.ask)+",\"quote_time\":"+(string)((long)tick.time-OffsetForBar(tick.time)*60)+
+    ",\"connected\":true,\"positions\":"+positions+"}";
+   char data[],result[];
+   string headers="Content-Type: application/json\r\nX-Collector-Token: "+CollectorToken+"\r\n",response;
+   int size=StringToCharArray(body,data,0,WHOLE_ARRAY,CP_UTF8);
+   if(size<=0)return;
+   ArrayResize(data,size-1);
+   int status=WebRequest("POST",TelemetryEndpoint,headers,800,data,result,response);
+   static datetime lastLog=0;
+   if(status!=200 && TimeLocal()-lastLog>=60){Print("Position telemetry HTTP ",status," error ",GetLastError());lastLog=TimeLocal();}
 }
