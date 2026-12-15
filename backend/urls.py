@@ -187,3 +187,6 @@ urlpatterns += [path("model-comparison",model_comparison)]
 
 from .market_drift import status as market_drift_status
 urlpatterns += [path("market-drift",market_drift_status)]
+
+from .live_chart import quote as live_chart_quote
+urlpatterns += [path("live-chart/quote",live_chart_quote)]
