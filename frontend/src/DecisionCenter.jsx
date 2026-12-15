@@ -1,4 +1,5 @@
 import React,{useEffect,useState,useRef} from 'react';
+import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
 const endpoints={v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
@@ -238,6 +239,27 @@ function ForwardPerformance({item,artifact,cohort,source,v9,v11}){
  <h3>Paper performance breakdown · +75m</h3>{[['regime','Market regime'],['direction','Direction'],['utc_bucket','Fixed UTC entry interval']].map(([key,label])=><div key={key}><h4>{label}</h4><div className="dc-table"><table><thead><tr><th>Group</th><th>Fills</th><th>Positive rate</th><th>Expectancy bps</th><th>Profit factor</th></tr></thead><tbody>{Object.entries(p?.groups?.[key]??{}).map(([k,v])=><tr key={k}><td>{words(k)}</td><td>{v.n}</td><td>{pct(v.win_rate)}</td><td>{fmt(v.expectancy_bps)}</td><td>{fmt(v.profit_factor)}</td></tr>)}</tbody></table></div></div>)}
  <small>{item?.data?.note??'Paper results only. Historical backtests remain separate.'}</small></section>;
 }
+function StrategyIntelligence({snapshot,now}){
+ const [tf,setTf]=useState('M15'),[onlyWatch,setOnlyWatch]=useState(false),[expanded,setExpanded]=useState({});
+ const result=scanStrategies(snapshot[tf]?.data?.bars,frames[tf],now);
+ const rows=result.rows.filter(v=>!onlyWatch||['WATCH','PATTERN_MATCH'].includes(v.status));
+ const labels=Object.fromEntries(STRATEGIES);
+ return <section className="panel" id="strategy-intelligence"><div className="heading"><div><h2>V15 · Trading strategy intelligence</h2><p>Closed-candle pattern scanner · independent research</p></div><label>Scan timeframe <select value={tf} onChange={e=>{setTf(e.target.value);setExpanded({})}}>{['M5','M15','H1','H4'].map(v=><option key={v}>{v}</option>)}</select></label></div>
+ <div className="dc-controls"><label><input type="checkbox" checked={onlyWatch} onChange={e=>setOnlyWatch(e.target.checked)}/> Show matches and watches only</label><small>Verified contiguous history: {result.available} / {result.required} minimum</small></div>
+ {result.status!=='RESEARCH_ONLY'?<p role="status">{snapshot[tf]?.error?'Market API unavailable':!snapshot[tf]?'Loading candles':words(result.status)} · no current pattern classification.</p>:<>
+ <div className="dc-grid">{[['Reference close',fmt(result.reference)],['Prior ATR14',fmt(result.atr)],['Prior support',fmt(result.support)],['Prior resistance',fmt(result.resistance)],['Prior efficiency',fmt(result.efficiency)],['Volatility ratio',fmt(result.ratio)]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
+ <p>As of {stamp(new Date(result.origin).toISOString())} · {result.rows.filter(v=>v.status==='PATTERN_MATCH').length} pattern matches · {result.rows.filter(v=>v.status==='WATCH').length} watches</p>
+ {!rows.length&&<p>No strategies meet the selected display filter.</p>}
+ <div className="dc-grid" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,290px),1fr))'}}>{rows.map(v=><div key={v.id} style={{border:'1px solid #354154',borderRadius:8,padding:12,minWidth:0}}>
+ <div className="heading"><strong>{labels[v.id]}</strong><span>{v.passed}/{v.total}</span></div>
+ <div style={{height:6,background:'#354154',borderRadius:8,overflow:'hidden'}}><div style={{height:'100%',width:v.score+'%',background:'#60a5fa'}}/></div>
+ <p>{words(v.status)} · {v.side==='NONE'?'No unique direction':v.side+' pattern'}</p><small>Reference level: {fmt(v.level)}</small>
+ <div className="dc-controls"><button aria-expanded={!!expanded[v.id]} onClick={()=>setExpanded(old=>({...old,[v.id]:!old[v.id]}))}>{expanded[v.id]?'Hide conditions':'Explain conditions'}</button></div>
+ {expanded[v.id]&&(v.alternatives??[v]).map((a,i)=><div key={i}><strong>{a.side} conditions</strong><ul>{a.conditions.map(c=><li key={c.label}>{c.pass?'✓':'○'} {c.label}</li>)}</ul></div>)}
+ </div>)}</div></>}
+ <small>Score = fraction of five equally weighted heuristic conditions met, not probability, expected return or entry quality. A match means 5/5, a watch means 4/5, ties are ambiguous. Rules use only closed verified candles and prior structure; thresholds are unvalidated. No live order, automatic entry, or change to V11/V12. V15 does not record forward outcomes yet.</small>
+ </section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -295,6 +317,7 @@ export default function DecisionCenter({onNavigate}){
    <div className="dc-table"><table><thead><tr>{['Horizon','Original Kalman','Recorded Ridge','V9 close','V10 direction','V11 classification','Alignment','Reason'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{[1,2,3,4,5].map((h,i)=>{const v=chartFrame==='M15'&&currentFive?five[i].decision:null;return <tr key={h}><td>+{h*frames[chartFrame]/60}m</td><td>{fmt(original[i])}</td><td>{fmt(ridge[i])}</td><td>{fmt(v?.v9_price)}</td><td>{action(v?.v10_direction)}</td><td>{action(v?.action)}</td><td>{v?v.alignment+'/5':'—'}</td><td>{v?.reasons?.map(words).join(' · ')??(chartFrame==='M15'?'Awaiting matched forecast':'V9 / V11 M15 only')}</td></tr>})}</tbody></table></div>
   </section>
   <section className="panel"><h2>Market context · multiple timeframes</h2><div className="dc-grid">{Object.keys(frames).map(tf=>{const v=context(data(tf)?.bars??[],tf,now);return <Metric key={tf} label={tf} value={v.trend} detail={v.ready?'Slope '+fmt(v.slope)+' bps/bar':'Missing, stale or insufficient verified data'}/>})}</div><small>Context only; the M15 V11/V12 policy is not overridden by higher timeframes.</small></section>
+  <StrategyIntelligence snapshot={s} now={now}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
