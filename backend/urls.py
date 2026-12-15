@@ -181,3 +181,6 @@ urlpatterns += [path("trading-journal",trading_journal.journal),path("trading-jo
 
 from .retraining import status as retraining_status
 urlpatterns += [path("retraining",retraining_status)]
+
+from .model_comparison import performance as model_comparison
+urlpatterns += [path("model-comparison",model_comparison)]
