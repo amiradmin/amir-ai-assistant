@@ -1028,6 +1028,43 @@ function KalmanResidualV7Research(){
  </details>;
 }
 
+function KalmanResidualV8Research(){
+ const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[horizon,setHorizon]=useState(5),[cost,setCost]=useState('2');
+ const [regime,setRegime]=useState('ALL');
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const valid=cost.trim()!==''&&Number.isFinite(Number(cost))&&Number(cost)>=0&&Number(cost)<=100;
+ async function run(){
+  if(!valid)return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setData(null);
+  try{
+   const response=await fetch('/api/kalman-dqn/v8?timeframe=M15&cost_bps='+encodeURIComponent(cost),{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('V8 API returned '+response.status);
+   const v=await response.json();if(!c.signal.aborted)setData(v);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Reinforcement Learning Kalman V8 · regime-specific reward specialists</summary>
+  <p>Five causal market regimes, matched global V6/V7 policies and local majority/static baselines. Specialists require 150 reward-fit and 50 validation origins. No automatic execution.</p>
+  <label>Assumed round-trip cost (bps) <input type="number" min="0" max="100" step=".1" value={cost} disabled={busy} onChange={e=>setCost(e.target.value)}/></label>
+  <button type="button" disabled={busy||!valid} onClick={run}>{busy?'Evaluating V8…':'Run V8 research'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {data&&<><p>{data.status.replaceAll('_',' ')} · {data.samples} eligible origins · {data.bars} candles · cost {data.cost_bps??cost} bps</p>
+   <small>Available closed context: M5 {data.context_available?.M5??0} · H1 {data.context_available?.H1??0}. Missing context represented explicitly.</small>
+   {Object.keys(data.summary??{}).length>0&&<>
+    <label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h} · {h*15} min</option>)}</select></label>
+    <label style={{marginLeft:12}}>Market regime <select value={regime} onChange={e=>setRegime(e.target.value)}>{['ALL','BULLISH_TREND','BEARISH_TREND','RANGE_BOUND','HIGH_VOLATILITY','VOLATILITY_COMPRESSION'].map(k=><option key={k} value={k}>{k.replaceAll('_',' ')}</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origins','Mean 5-candle MAE bps','Selected MAE bps','Direction accuracy','Active accuracy','Coverage','Reward','Nonoverlap signals','Net bps/origin'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries(data.summary).map(([k,v])=>{const selected=regime==='ALL'?v:v.regimes?.[regime];if(!selected)return null;const h=selected.horizons[horizon-1];return <tr key={k}><td>{k}</td><td>{selected.n}</td><td>{num(selected.mae_bps)}</td><td>{num(h.mae_bps)}</td><td>{pct(h.direction_accuracy)}</td><td>{pct(h.active_accuracy)}</td><td>{pct(h.coverage)}</td><td>{num(h.reward)}</td><td>{h.nonoverlap?.signals??0}</td><td>{num(h.nonoverlap?.mean_net_bps_per_origin)}</td></tr>})}</tbody></table></div>
+    <details><summary>Specialist selection and minimum samples</summary>{data.folds.map(f=><div key={f.fold}><h4>Fold {f.fold} · {f.status}</h4><small>Fit {f.fit_n} · Reward fit {f.reward_fit_n} · Validation {f.validation_n} · Test {f.test_n}</small>{Object.entries(f.regimes??{}).filter(([k])=>regime==='ALL'||regime===k).map(([k,v])=>{const h=v.horizons[horizon-1];return <p key={k}>{k.replaceAll('_',' ')} · reward fit {v.reward_fit_n} · validation {v.validation_n} · test {v.test_n} · {h.eligible?'Eligible':'Insufficient specialist samples'} · selected {h.selected} · reward {num(h.validation_reward)} · specialist reward {num(h.specialist_validation_reward)}</p>})}</div>)}</details>
+    <details><summary>Paired V8 gated differences · all regimes</summary>{Object.entries(data.comparisons??{}).map(([k,v])=><p key={k}>{k} · direction change {num(100*v.direction_difference[horizon-1])} percentage points · MAE difference {num(v.mae_difference_bps[horizon-1])} bps · reward difference {num(v.reward_difference[horizon-1])} · +75 min five-day directional interval {v.direction_75m_interval?.['5']?.interval?.map(pct).join(' to ')??'Insufficient blocks'}</p>)}</details>
+   </>}
+   <small>{data.note}</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1136,6 +1173,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanDQNV5Research/>}
   {timeframe==="M15"&&<KalmanResidualV6Research key="residual-v6"/>}
   {timeframe==="M15"&&<KalmanResidualV7Research key="residual-v7"/>}
+  {timeframe==="M15"&&<KalmanResidualV8Research key="residual-v8"/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
