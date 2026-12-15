@@ -24,6 +24,34 @@ def monitor(conn,status,**kw):
     conn.execute("""INSERT INTO retraining_monitor_v1 VALUES(1,clock_timestamp(),%s)
        ON CONFLICT(id) DO UPDATE SET checked_at=clock_timestamp(),payload=EXCLUDED.payload""",
        (Jsonb(dict(status=status,recipe=VERSION,minimum_new=MIN_NEW,minimum_age_seconds=MIN_AGE,check_seconds=CHECK_SECONDS,**kw)),))
+# V22: persistent error-drift events may accelerate the candidate schedule,
+# but never bypass fresh data, minimum interval, or retry lock.
+DRIFT_MIN_NEW=60
+DRIFT_MIN_AGE=43200
+DRIFT_PERSIST_SECONDS=1800
+DRIFT_MAX_AGE=180
+def drift_request(conn,cutoff):
+    info=dict(status="NO_ELIGIBLE_DRIFT",event_ids=[],minimum_new=DRIFT_MIN_NEW,minimum_age_seconds=DRIFT_MIN_AGE)
+    if not all(conn.execute("SELECT to_regclass(%s)",(t,)).fetchone()[0] for t in ("market_drift_monitor","market_drift_event","kalman_rl_artifact_v1")):
+        return dict(info,status="WAITING_FOR_DRIFT_MONITOR")
+    row=conn.execute("SELECT checked_at,payload FROM market_drift_monitor WHERE id=1").fetchone()
+    if not row or not 0<=(cutoff-row[0]).total_seconds()<=DRIFT_MAX_AGE or row[1].get("status")!="MONITORING":
+        return dict(info,status="STALE_DRIFT_MONITOR")
+    p=row[1];key=p.get("artifact_id")
+    champion=conn.execute("SELECT artifact_id FROM kalman_rl_artifact_v1 ORDER BY created_at DESC,artifact_id DESC LIMIT 1").fetchone()
+    if not key or not champion or key!=champion[0]:return dict(info,status="ARTIFACT_MISMATCH")
+    checks={v["name"]:v for v in p.get("checks",[])}
+    if checks.get("data_quality",{}).get("status")!="STABLE":return dict(info,status="DATA_QUALITY_GATE")
+    events=[]
+    for name in ("DQN_V4","DQN_V5"):
+        if checks.get(name,{}).get("status")!="DRIFT":continue
+        row=conn.execute("""SELECT id,created_at,status FROM market_drift_event
+            WHERE version='v20-r1' AND scope=%s ORDER BY id DESC LIMIT 1""",(name+":"+key,)).fetchone()
+        if not row or row[2]!="DRIFT" or (cutoff-row[1]).total_seconds()<DRIFT_PERSIST_SECONDS:continue
+        used=conn.execute("""SELECT 1 FROM retraining_attempt_v1 WHERE details->'drift'->'event_ids' @> %s LIMIT 1""",(Jsonb([row[0]]),)).fetchone()
+        if not used:events.append(row[0])
+    return dict(info,status="ELIGIBLE_DRIFT" if events else "NO_ELIGIBLE_DRIFT",event_ids=events,artifact_id=key)
+
 def cycle():
     # Session lock survives commits while training outside a database transaction.
     with connection() as conn:
@@ -47,10 +75,16 @@ def cycle():
         age=(cutoff-previous[0]).total_seconds() if previous else None
         info=dict(new_verified_candles=new,previous_data_end=last_end or None,previous_age_seconds=age,
                   previous_source="CANDIDATE" if latest else "FROZEN_BASELINE" if baseline else None)
+        drift=drift_request(conn,cutoff)
+        scheduled=new>=MIN_NEW and (age is None or age>=MIN_AGE)
+        accelerated=drift["status"]=="ELIGIBLE_DRIFT" and new>=DRIFT_MIN_NEW and age is not None and age>=DRIFT_MIN_AGE
+        reason="SCHEDULED" if scheduled else "DRIFT_TRIGGERED" if accelerated else "WAITING"
+        info.update(drift=drift,training_reason=reason,effective_minimum_new=DRIFT_MIN_NEW if accelerated and not scheduled else MIN_NEW,
+                    effective_minimum_age_seconds=DRIFT_MIN_AGE if accelerated and not scheduled else MIN_AGE)
         attempt=conn.execute("SELECT started_at FROM retraining_attempt_v1 ORDER BY started_at DESC LIMIT 1").fetchone()
-        if attempt and (cutoff-attempt[0]).total_seconds()<MIN_AGE:
+        if attempt and (cutoff-attempt[0]).total_seconds()<(DRIFT_MIN_AGE if accelerated and not scheduled else MIN_AGE):
             monitor(conn,"WAITING_FOR_RETRY_INTERVAL",**info);return
-        if new<MIN_NEW or (age is not None and age<MIN_AGE):
+        if not scheduled and not accelerated:
             monitor(conn,"WAITING_FOR_NEW_DATA" if new<MIN_NEW else "WAITING_FOR_INTERVAL",**info);return
         # Preserve barriers for invalid EA receipts; historical CSV remains explicitly retrospective.
         raw=conn.execute("""SELECT EXTRACT(EPOCH FROM b.time)::BIGINT,b.close,
