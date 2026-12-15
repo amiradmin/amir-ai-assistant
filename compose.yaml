@@ -276,6 +276,24 @@ services:
     restart: unless-stopped
     cpus: 0.5
     mem_limit: 512m
+  strategy-forward-worker:
+    <<: *common
+    command: ["python", "-m", "backend.strategy_forward_worker"]
+    environment:
+      HOME: /tmp
+      PGHOST: timescaledb
+      PGPORT: "5432"
+      PGDATABASE: amir
+      PGUSER: amir
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    depends_on:
+      market-api:
+        condition: service_healthy
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
   forecast-evaluator:
     <<: *common
     command: ["python", "-m", "backend.direct_forecasts"]
