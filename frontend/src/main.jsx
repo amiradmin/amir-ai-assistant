@@ -891,6 +891,77 @@ function KalmanDQNV5Research(){
  </details>;
 }
 
+function useKalmanRLForward(timeframe){
+ const [data,setData]=useState(null),[error,setError]=useState('');
+ useEffect(()=>{
+  setData(null);setError('');
+  if(timeframe!=="M15")return;
+  const c=new AbortController();let pending=false;
+  async function poll(){
+   if(pending||c.signal.aborted)return;pending=true;
+   try{
+    const response=await fetch('/api/kalman-rl-forward?timeframe=M15',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('RL forward API returned '+response.status);
+    const value=await response.json();
+    if(!c.signal.aborted){if(value.timeframe!=="M15")throw Error('Unexpected timeframe');setData(value);setError('')}
+   }catch(e){if(!c.signal.aborted){setData(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);
+  return()=>{c.abort();clearInterval(timer)};
+ },[timeframe]);
+ return {data,error};
+}
+const RL_FORWARD_MODELS=[['DQN_V4','DQN V4','#a78bfa'],['DQN_V5','DQN V5','#f59e0b'],['ORIGINAL','Original Kalman','#76a5ef'],['ADAPTIVE','Adaptive Kalman','#20c997'],['LAST_PRICE','Last price','#8996a9'],['RIDGE_RECORDED','Recorded Ridge','#ec4899']];
+function KalmanRLForwardPanel({data,error,currentReady,showRL,setShowRL}){
+ const [open,setOpen]=useState(()=>{try{return localStorage.getItem('kalman-rl-forward-open')!=='0'}catch{return true}});
+ const [horizon,setHorizon]=useState(5),[paired,setPaired]=useState(false);
+ const monitor=data?.monitor,artifact=data?.latest_artifact,rows=data?.latest??[];
+ const age=monitor?.checked_at?(Date.now()-Date.parse(monitor.checked_at))/1000:null;
+ const status=error?'API unavailable':!data?'Loading':Number.isFinite(age)&&age>60?'Worker heartbeat stale':(monitor?.status??data.status??'Unknown').replaceAll('_',' ');
+ const group=data?.stats?.find(v=>v.horizon===horizon);
+ const metrics=paired?group?.ridge_matched:group?.models;
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—';
+ const hist=artifact?.diagnostic_mae_bps;
+ const last=rows[0];
+ const points=[...rows.flatMap(r=>[r.reference,r.actual,r.predictions?.DQN_V4,r.predictions?.DQN_V5])].filter(v=>Number.isFinite(v)&&v>0);
+ const lo=points.length?Math.min(...points):0,hi=points.length?Math.max(...points):1,pad=Math.max((hi-lo)*.12,hi*.00005,.01);
+ const x=h=>35+78*h,y=p=>15+125*(hi+pad-p)/(hi-lo+2*pad);
+ const actualPath=rows.reduce((acc,r)=>Number.isFinite(r.actual)?[...acc,(acc.length&&acc.at(-1).h===r.horizon-1?'L':'M')+x(r.horizon)+','+y(r.actual)]:acc,[]);
+ const paths=(key)=>'M'+x(0)+','+y(last.reference)+' '+rows.map(r=>Number.isFinite(r.predictions?.[key])?'L'+x(r.horizon)+','+y(r.predictions[key]):'').join(' ');
+ return <details open={open} onToggle={e=>{const value=e.currentTarget.open;setOpen(value);try{localStorage.setItem('kalman-rl-forward-open',value?'1':'0')}catch{}}} style={{margin:'14px 0',padding:'12px 0',borderTop:'1px solid #354154'}}>
+  <summary>RL Live Forecast Intelligence V1 · M15 · {status}</summary>
+  <p>Frozen shadow models only. Forecasts are recorded before outcomes. No live trading or automatic promotion.</p>
+  {error&&<p role="alert">{error}</p>}
+  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:10,margin:'12px 0'}}>
+   <div className="metric"><small>Worker status</small><strong style={{fontSize:16}}>{status}</strong><small>{monitor?.checked_at?new Date(monitor.checked_at).toLocaleString():'No heartbeat'}</small></div>
+   <div className="metric"><small>Saved artifact</small><strong>{artifact?'Saved':'Waiting'}</strong><small>{artifact?.samples??0} historical samples</small></div>
+   <div className="metric"><small>Recorded origins · latest cohort</small><strong>{data?.recorded_origins??0}</strong><small>{data?.pending_horizons??0} unresolved horizons</small></div>
+   <div className="metric"><small>Current forecast</small><strong style={{fontSize:16}}>{currentReady?'Ready':'Unavailable'}</strong><small>Verified current origin only</small></div>
+  </div>
+  {Number.isFinite(monitor?.available)&&<div><small>Contiguous live candles: {monitor.available} / {monitor.required??40} minimum</small><progress style={{display:'block',width:'100%',height:8,margin:'5px 0'}} max={monitor.required??40} value={Math.min(monitor.available,monitor.required??40)}/></div>}
+  {artifact&&<small style={{display:'block'}}>Latest saved artifact: {artifact.id.slice(0,12)} · {new Date(artifact.created_at).toLocaleString()} · historical diagnostic MAE: V4 {num(hist?.['kalman-dqn-v4'])}, V5 {num(hist?.['kalman-dqn-v5'])}, last price {num(hist?.last_price)} bps</small>}
+  <label style={{display:'block',margin:'12px 0'}}><input type="checkbox" checked={showRL} onChange={e=>setShowRL(e.target.checked)}/> Show current recorded DQN V4 / V5 on main forecast chart</label>
+  {!currentReady&&<small>Overlay remains hidden until all five prices match the current verified origin and reference.</small>}
+  <h3>Forward accuracy by candle</h3>
+  <div style={{display:'flex',gap:12,flexWrap:'wrap',alignItems:'center'}}><label>Horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h} · {h*15} min</option>)}</select></label><label><input type="checkbox" checked={paired} onChange={e=>setPaired(e.target.checked)}/> Matched Ridge subset</label></div>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Completed','Price MAE','MAE bps','All-direction accuracy','Active accuracy','Coverage'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{RL_FORWARD_MODELS.filter(([key])=>paired||key!=='RIDGE_RECORDED').map(([key,label,color])=>{const m=metrics?.[key];return <tr key={key}><td style={{color}}>{label}</td><td>{m?.n??0}</td><td>{num(m?.mae)}</td><td>{num(m?.mae_bps)}</td><td>{pct(m?.direction_accuracy)}</td><td>{pct(m?.active_accuracy)}</td><td>{pct(m?.coverage)}</td></tr>})}</tbody></table></div>
+  <small>Direction is measured relative to the origin close. Active accuracy excludes flat predictions; coverage is the non-flat fraction. Overlapping forecasts are descriptive, not independent evidence. Missing outcomes are not counted as failures.</small>
+  {last&&<><h3>Latest recorded cohort · {currentReady?'Current':'Historical / not current'}</h3><small>Origin {new Date(last.origin).toLocaleString()} · issued {new Date(last.issued_at).toLocaleString()} · artifact {last.artifact_id?.slice(0,12)}</small>
+   {points.length>0&&<svg viewBox="0 0 510 175" width="100%" role="img" aria-label="Recorded RL predicted and actual closing prices">
+    {[0,1,2].map(i=>{const p=hi+pad-(hi-lo+2*pad)*i/2;return <g key={i}><line x1="35" x2="425" y1={y(p)} y2={y(p)} stroke="#354154" strokeDasharray="3 5"/><text x="435" y={y(p)+4} fontSize="10" fill="#8996a9">{fmt(p)}</text></g>})}
+    {RL_FORWARD_MODELS.slice(0,2).map(([key,label,color])=><path key={key} d={paths(key)} stroke={color} fill="none" strokeWidth="2"><title>{label}</title></path>)}
+    {rows.map(r=>Number.isFinite(r.actual)&&<circle key={r.horizon} cx={x(r.horizon)} cy={y(r.actual)} r="3" fill="#20c997"><title>Actual +{r.horizon}: {fmt(r.actual)}</title></circle>)}
+    {rows.filter(r=>Number.isFinite(r.actual)).map(r=>{const prev=r.horizon===1?last.reference:rows.find(v=>v.horizon===r.horizon-1)?.actual;return Number.isFinite(prev)&&<line key={'actual-'+r.horizon} x1={x(r.horizon-1)} y1={y(prev)} x2={x(r.horizon)} y2={y(r.actual)} stroke="#20c997" strokeWidth="2"/>})}
+    {[0,1,2,3,4,5].map(h=><text key={h} x={x(h)} y="160" fill="#8996a9" textAnchor="middle" fontSize="10">{h===0?'Origin':'+'+h}</text>)}
+   </svg>}
+   <small style={{display:'block'}}>V4 · purple | V5 · amber | Actual · green. Actuals appear only after verification.</small>
+   <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Target','DQN V4','DQN V5','Actual','V4 absolute error','V5 absolute error'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.horizon}><td>+{r.horizon}</td><td>{new Date(r.target).toLocaleTimeString()}</td><td>{fmt(r.predictions?.DQN_V4)}</td><td>{fmt(r.predictions?.DQN_V5)}</td><td>{Number.isFinite(r.actual)?fmt(r.actual):'Pending'}</td><td>{Number.isFinite(r.actual)&&Number.isFinite(r.predictions?.DQN_V4)?fmt(Math.abs(r.predictions.DQN_V4-r.actual)):'—'}</td><td>{Number.isFinite(r.actual)&&Number.isFinite(r.predictions?.DQN_V5)?fmt(Math.abs(r.predictions.DQN_V5-r.actual)):'—'}</td></tr>)}</tbody></table></div>
+  </>}
+  {!last&&<p>No recorded forecast yet. The worker will issue one only when the history and artifact checks pass.</p>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -901,6 +972,9 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const selectMode=m=>{setMode(m);try{localStorage.setItem('kalman-chart-model',m)}catch{}};
  const server=useKalmanServerStats(timeframe);
  const shadow=useKalmanShadow(timeframe);
+ const rl=useKalmanRLForward(timeframe);
+ const [showRL,setRLOverlay]=useState(()=>{try{return localStorage.getItem('kalman-rl-overlay')==='1'}catch{return false}});
+ const setShowRL=v=>{setRLOverlay(v);try{localStorage.setItem('kalman-rl-overlay',v?'1':'0')}catch{}};
  const frame=kalmanFrameSummary(bars,timeframe,Date.now()/1000),k=frame.k,last=frame.last;
  const history=bars.slice(-24).filter(b=>Number.isFinite(b.close)&&b.close>0&&Number.isFinite(b.time)&&b.time+step<=Date.now()/1000);
  const valid=frame.status==='Ready'&&k.filtered_price>0&&Number.isFinite(last.close)&&last.close>0;
@@ -909,6 +983,9 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const rows=shadow.result?.latest??[],now=Date.now()/1000,origin=last?.time+step;
  const epoch=v=>Date.parse(v)/1000;
  const modelCreated=epoch(shadow.result?.model?.created_at);
+ const rlRows=rl.data?.latest??[];
+ const rlReady=timeframe==='M15'&&!rl.error&&last?.source==='ea_utc'&&Number.isFinite(last.close)&&last.close>0&&origin<=now&&now<origin+step&&rlRows.length===5&&!!rl.data?.artifact_id&&rlRows.every((r,i)=>r.horizon===i+1&&r.artifact_id===rl.data.artifact_id&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.issued_at)>=origin&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&['DQN_V4','DQN_V5'].every(key=>Number.isFinite(r.predictions?.[key])&&r.predictions[key]>0));
+ const rlLines=showRL&&rlReady?RL_FORWARD_MODELS.slice(0,2).map(([key,label,color])=>({key,label,color,prices:[last.close,...rlRows.map(r=>r.predictions[key])]})):[];
  const ridgeReady=last?.source==='ea_utc'&&Number.isFinite(last.close)&&last.close>0&&origin<=now&&now<origin+step&&rows.length===5&&Number.isFinite(modelCreated)&&rows.every((r,i)=>r.horizon===i+1&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.model_created_at)===modelCreated&&epoch(r.issued_at)>=Math.max(origin,modelCreated)&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&Number.isFinite(r.predicted)&&r.predicted>0);
  const ridge=ridgeReady?[last.close,...rows.map(r=>r.predicted)]:[];
  const showOriginal=mode!=='optimized'&&usable,showRidge=mode!=='original'&&ridgeReady;
@@ -924,7 +1001,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const lowerKey=bandType==='adaptive'?'adaptive_lower_bound':'lower_bound',upperKey=bandType==='adaptive'?'adaptive_upper_bound':'upper_bound';
  const bandReady=showRidge&&rows.every(r=>Number.isFinite(r[lowerKey])&&Number.isFinite(r[upperKey])&&r[lowerKey]>0&&r[lowerKey]<=r.predicted&&r.predicted<=r[upperKey]);
  const bandVisible=showBands&&bandReady;
- const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r[lowerKey],r[upperKey]]):[])];
+ const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r[lowerKey],r[upperKey]]):[]),...rlLines.flatMap(r=>r.prices)];
  const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
  const pad=Math.max((hi-lo)*.12,hi*.00005,.01);
  const y=p=>22+(hi+pad-p)/(hi-lo+2*pad)*142;
@@ -959,8 +1036,11 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
     {ridge.slice(1).map((p,i)=><g key={'ridge-'+i}><title>Ridge +{i+1} · close {fmt(p)}</title><rect x={split+(i+.5)*dx-(mode==='compare'?0:6)} y={Math.min(y(ridge[i]),y(p))} width={mode==='compare'?6:12} height={Math.max(2,Math.abs(y(ridge[i])-y(p)))} fill="#20c997" fillOpacity=".42" stroke="#20c997"/></g>)}
     <circle cx={split+dx*5} cy={y(ridge[5])} r="3" fill="#20c997"/>
    </>}
+   {rlLines.map(line=><g key={line.key}><polyline points={line.prices.map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke={line.color} strokeWidth="1.8" strokeDasharray="2 3"><title>{line.label} · recorded shadow forecast</title></polyline>{line.prices.slice(1).map((p,i)=><circle key={i} cx={split+(i+1)*dx} cy={y(p)} r="2.1" fill={line.color}/>)}</g>)}
    <text x="12" y="195" fill="#8996a9" fontSize="12">Past closed prices</text><text x="430" y="195" textAnchor="end" fill="#8996a9" fontSize="12">+{step*horizon/60} min</text>
   </svg>:<div className="empty">Waiting for closed candles</div>}
+  {rlLines.length>0&&<div style={{display:'flex',gap:12,flexWrap:'wrap'}}>{rlLines.map(line=><small key={line.key} style={{color:line.color}}>{line.label} · shadow</small>)}</div>}
+  {timeframe==='M15'&&<KalmanRLForwardPanel key="rl-forward-panel" data={rl.data} error={rl.error} currentReady={rlReady} showRL={showRL} setShowRL={setShowRL}/>}
   {showOriginal&&<><small style={{color}}>Original Kalman</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{projected.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
   {showRidge&&<><small style={{color:'#20c997'}}>Optimized Ridge · shadow</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{ridge.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
   {mode!=='optimized'&&!usable&&<p>Original forecast unavailable · {frame.status}</p>}
