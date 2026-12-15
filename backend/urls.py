@@ -160,3 +160,6 @@ urlpatterns += [path("kalman-online/v10",kalman_online_v10_performance)]
 
 from .kalman_online_v11 import performance as kalman_online_v11_performance
 urlpatterns += [path("kalman-online/v11",kalman_online_v11_performance)]
+
+from .kalman_online_v12 import performance as kalman_online_v12_performance
+urlpatterns += [path("kalman-online/v12",kalman_online_v12_performance)]
