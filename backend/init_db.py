@@ -6,7 +6,7 @@ from .manual_setup_schema import SCHEMA as MANUAL_SETUP_SCHEMA
 from .entry_execution_schema import EA_POLL_SCHEMA, SCHEMA as MANUAL_ENTRY_SCHEMA
 from .direct_forecast_schema import SCHEMA as FORECAST_SCHEMA
 from .kalman_outlook_schema import SCHEMA as KALMAN_OUTLOOK_SCHEMA, SHADOW_SCHEMA
-from .trading_journal import SCHEMA as JOURNAL_SCHEMA
+from .trading_journal_schema import SCHEMA as JOURNAL_SCHEMA
 if __name__=="__main__":
     with connection() as conn:
         init_schema(conn)
