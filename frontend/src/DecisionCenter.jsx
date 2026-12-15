@@ -191,6 +191,25 @@ function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,c
  <small>Magnified forecast range, not the historical chart scale. First projected open = reference price; subsequent opens = preceding projected closes. No future high/low or wicks are inferred.</small>
  </section>;
 }
+function RollingReview({data,selected,tf}){
+ const [h,setH]=useState(1);
+ const rows=(data?.review?.[String(h)]??[]).filter(r=>Number.isFinite(r.actual)&&Number.isFinite(r.predictions?.[selected]));
+ const values=rows.flatMap(r=>[r.actual,r.predictions[selected]]);
+ const min=Math.min(...values),max=Math.max(...values),pad=Math.max(.05,(max-min)*.1),lo=min-pad,hi=max+pad;
+ const x=i=>50+i*850/Math.max(1,rows.length-1),y=p=>20+(hi-p)/(hi-lo)*150;
+ return <section style={{margin:'12px 0'}}>
+ <div className="heading"><h3>V26.1 · Prediction vs actual · {tf}</h3><label>Horizon <select value={h} onChange={e=>setH(Number(e.target.value))}>{[1,2,3,4,5].map(i=><option key={i} value={i}>+{i}</option>)}</select></label></div>
+ {rows.length?<>
+ <div className="dc-controls"><small style={{color:'#38bdf8'}}>● Recorded prediction</small><small style={{color:'#f8fafc'}}>● Actual close</small><small>{rows.length} completed targets</small></div>
+ <svg viewBox="0 0 1000 210" width="100%" role="img" aria-label="Recorded prediction and actual close comparison">
+ {[0,1,2,3,4].map(i=>{const p=hi-(hi-lo)*i/4;return <g key={i}><line x1="40" x2="910" y1={y(p)} y2={y(p)} stroke="currentColor" opacity=".15"/><text x="920" y={y(p)+4} fill="currentColor" fontSize="12">{fmt(p)}</text></g>})}
+ {['predicted','actual'].map((k,i)=><polyline key={k} points={rows.map((r,j)=>x(j)+','+y(i?r.actual:r.predictions[selected])).join(' ')} stroke={i?'#f8fafc':'#38bdf8'} strokeWidth="2" fill="none"/>)}
+ {rows.map((r,i)=><g key={r.target}>{[r.predictions[selected],r.actual].map((p,j)=><circle key={j} cx={x(i)} cy={y(p)} r="3" fill={j?'#f8fafc':'#38bdf8'}/>)}{(i===0||i===rows.length-1||i%5===0)&&<text x={x(i)} y="195" fontSize="11" textAnchor="middle" fill="currentColor">{new Date(r.target).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}</text>}<title>{stamp(r.target)} · issued {stamp(r.issued_at)} · predicted {fmt(r.predictions[selected])} · actual {fmt(r.actual)} · error {fmt(r.predictions[selected]-r.actual)}</title></g>)}
+ </svg><div className="dc-grid"><Metric label="Review MAE USD/oz" value={fmt(rows.reduce((a,r)=>a+Math.abs(r.predictions[selected]-r.actual),0)/rows.length)}/><Metric label="Latest actual" value={fmt(rows.at(-1).actual)}/><Metric label="Latest predicted" value={fmt(rows.at(-1).predictions[selected])}/></div>
+ </>:<small>Waiting for completed recorded forecasts for this model and horizon.</small>}
+ <small>Latest 20 distinct completed targets per horizon, using the latest recorded origin for each target. Different minute phases can occur; not an independent statistical sample.</small>
+ </section>
+}
 function RollingForecast({tf,now,standard,standardOrigin,mode}){
  const [item,setItem]=useState(null),[selected,setSelected]=useState('ROLLING_ADAPTIVE'),[compare,setCompare]=useState(false),[copy,setCopy]=useState('');
  useEffect(()=>{let busy=false;const c=new AbortController();setItem(null);
@@ -203,7 +222,7 @@ function RollingForecast({tf,now,standard,standardOrigin,mode}){
  const data=item?.data,m=data?.monitor,rows=data?.latest??[],origin=Date.parse(rows[0]?.origin)/1000,ref=rows[0]?.reference,step=frames[tf],first=Math.floor(origin/step)*step+step;
  const age=now-Date.parse(m?.checked_at);
  const ready=data?.timeframe===tf&&m?.status==='RECORDED'&&Number.isFinite(age)&&age>=-5000&&age<=20000&&m.origin===origin&&origin*1000<=now&&now<(origin+60)*1000&&Number.isFinite(ref)&&ref>0&&rows.length===5&&rows.every((r,i)=>r.horizon===i+1&&Date.parse(r.origin)/1000===origin&&Date.parse(r.target)/1000===first+i*step&&r.reference===ref&&Date.parse(r.issued_at)>=origin*1000&&Date.parse(r.issued_at)<=now&&Date.parse(r.issued_at)<(origin+60)*1000&&['ROLLING_KALMAN','ROLLING_ADAPTIVE','LAST_PRICE'].every(k=>Number.isFinite(r.predictions?.[k])&&r.predictions[k]>0));
- const models=ready?[{key:'ROLLING_KALMAN',label:'Rolling Kalman',color:'#e5b844'},{key:'ROLLING_ADAPTIVE',label:'Rolling adaptive Kalman',color:'#38bdf8'},{key:'LAST_PRICE',label:'Last price baseline',color:'#8996a9'}].map(v=>({...v,prices:rows.map(r=>r.predictions[v.key])})):[];
+ const models=ready?[{key:'ROLLING_LEARNED',label:'Learned rolling ensemble',color:'#a78bfa'},{key:'ROLLING_KALMAN',label:'Rolling Kalman',color:'#e5b844'},{key:'ROLLING_ADAPTIVE',label:'Rolling adaptive Kalman',color:'#38bdf8'},{key:'LAST_PRICE',label:'Last price baseline',color:'#8996a9'}].map(v=>({...v,prices:rows.map(r=>r.predictions[v.key])})).filter(v=>v.prices.every(p=>Number.isFinite(p)&&p>0)):[];
  const model=models.find(v=>v.key===selected),projected=model?model.prices.map((close,i)=>({open:i?model.prices[i-1]:ref,close})):[];
  const targets=ready?rows.map(r=>Date.parse(r.target)/1000):[];
  const phase=ready?(origin%step)/60:null;
@@ -212,12 +231,16 @@ function RollingForecast({tf,now,standard,standardOrigin,mode}){
  const comparable=mode==='compare'&&ready&&standardOrigin/1000===first-step;
  return <section style={{border:'1px solid #354154',borderRadius:8,padding:14,margin:'12px 0'}}>
  <div className="heading"><div><h3>V26 · Rolling forecast · {tf}</h3><small>New verified M1 close every minute · five aligned {tf} closing targets</small></div><strong>{state}</strong></div>
- <div className="dc-controls"><label>Rolling model <select value={selected} onChange={e=>setSelected(e.target.value)}><option value="ROLLING_ADAPTIVE">Rolling adaptive Kalman</option><option value="ROLLING_KALMAN">Rolling Kalman</option><option value="LAST_PRICE">Last price baseline</option></select></label><label><input type="checkbox" checked={compare} onChange={e=>setCompare(e.target.checked)}/> Compare rolling models</label></div>
+ <div className="dc-controls"><label>Rolling model <select value={selected} onChange={e=>setSelected(e.target.value)}><option value="ROLLING_LEARNED">Learned rolling ensemble · V26.2</option><option value="ROLLING_ADAPTIVE">Rolling adaptive Kalman</option><option value="ROLLING_KALMAN">Rolling Kalman</option><option value="LAST_PRICE">Last price baseline</option></select></label><label><input type="checkbox" checked={compare} onChange={e=>setCompare(e.target.checked)}/> Compare rolling models</label></div>
  <div className="dc-grid"><Metric label="Verified M1 history" value={(m?.available??'—')+' / '+(m?.required??60)}/><Metric label="Last forecast origin" value={ready?stamp(rows[0].origin):'—'}/><Metric label="First target in" value={ready?((first-origin)/60)+' min from origin':'—'}/><Metric label="Recorded origins" value={data?.recorded_origins??'—'}/></div>
  {model&&<ForecastZoom model={model} projected={projected} reference={ref} models={models} tf={tf} step={step} origin={origin} targets={targets} padding={.2} compare={compare} onCopy={copyPrice}/>}
  <small role="status">{copy}</small>
  {ready&&<div className="dc-table"><table><thead><tr><th>Target close (local)</th><th>Minutes from M1 origin</th><th>Rolling Kalman</th><th>Rolling adaptive</th>{mode==='compare'&&<><th>Standard Kalman</th><th>Standard Ridge</th></>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.horizon}><td>{stamp(r.target)}</td><td>{(targets[i]-origin)/60}</td><td>{fmt(r.predictions.ROLLING_KALMAN)}</td><td>{fmt(r.predictions.ROLLING_ADAPTIVE)}</td>{mode==='compare'&&<><td>{comparable?fmt(standard.find(v=>v.key==='original')?.prices[i]):'—'}</td><td>{comparable?fmt(standard.find(v=>v.key==='ridge')?.prices[i]):'—'}</td></>}</tr>)}</tbody></table></div>}
- <h3>Forward accuracy · {phase===null?'all phases':'minute phase '+phase}</h3><div className="dc-table"><table><thead><tr><th>Aligned horizon</th><th>Completed</th><th>Directional accuracy</th><th>MAE bps</th><th>Last price MAE bps</th></tr></thead><tbody>{(data?.stats??[]).map(v=>{const metrics=phase===null?v.models:v.phases?.find(z=>z.minute_phase===phase)?.models;const q=metrics?.[selected];return <tr key={v.horizon}><td>{v.horizon}</td><td>{q?.n??0}</td><td>{pct(q?.direction_accuracy)}</td><td>{fmt(q?.mae_bps)}</td><td>{fmt(metrics?.LAST_PRICE?.mae_bps)}</td></tr>})}</tbody></table></div>
+ <RollingReview data={data} selected={selected} tf={tf}/>
+ <h3>V26.2 · Learning weights at issuance</h3>
+ {ready&&rows.some(r=>r.learning)?<div className="dc-table"><table><thead><tr><th>Horizon</th><th>Evidence</th><th>Kalman</th><th>Adaptive</th><th>Last price</th><th>Learned close</th></tr></thead><tbody>{rows.map(r=><tr key={r.horizon}><td>+{r.horizon}</td><td>{r.learning?.n??0} / {data.learning_minimum??30} · {(r.learning?.n??0)>=(data.learning_minimum??30)?'Adaptive':'Warmup'}</td>{['ROLLING_KALMAN','ROLLING_ADAPTIVE','LAST_PRICE'].map(k=><td key={k}>{pct(r.learning?.weights?.[k])}</td>)}<td>{fmt(r.predictions.ROLLING_LEARNED)}</td></tr>)}</tbody></table></div>:<small>Waiting for first ensemble issuance.</small>}
+ <small>Separate evidence for each timeframe, horizon and minute phase. Equal weights below 30 completed outcomes; afterward discounted error weighting with a 2% minimum per expert. Weights are recorded before outcomes and never rewritten.</small>
+ <h3>Forward accuracy · {phase===null?'all phases':'minute phase '+phase}</h3><div className="dc-table"><table><thead><tr><th>Aligned horizon</th><th>Completed</th><th>Directional accuracy</th><th>MAE bps</th><th>Last price MAE bps</th></tr></thead><tbody>{(data?.stats??[]).map(v=>{const scope=phase===null?v:v.phases?.find(z=>z.minute_phase===phase);const metrics=selected==='ROLLING_LEARNED'?scope?.learned_matched:scope?.models;const q=metrics?.[selected];return <tr key={v.horizon}><td>{v.horizon}</td><td>{q?.n??0}</td><td>{pct(q?.direction_accuracy)}</td><td>{fmt(q?.mae_bps)}</td><td>{fmt(metrics?.LAST_PRICE?.mae_bps)}</td></tr>})}</tbody></table></div>
  <small>Experimental fixed damped M1 Kalman slope; not an intrabar version of Ridge, DQN or V9. First target may be less than one full timeframe away. Candle bodies are illustrative close-to-close projections from the M1 reference, not predicted OHLC. Accuracy is descriptive; overlapping outcomes are not independent. Existing standard decisions remain unchanged.</small>
  </section>;
 }
