@@ -190,3 +190,6 @@ urlpatterns += [path("market-drift",market_drift_status)]
 
 from .live_chart import quote as live_chart_quote
 urlpatterns += [path("live-chart/quote",live_chart_quote)]
+
+from .live_chart import candles as live_chart_candles
+urlpatterns += [path("live-chart/candles",live_chart_candles)]
