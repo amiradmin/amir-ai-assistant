@@ -184,3 +184,6 @@ urlpatterns += [path("retraining",retraining_status)]
 
 from .model_comparison import performance as model_comparison
 urlpatterns += [path("model-comparison",model_comparison)]
+
+from .market_drift import status as market_drift_status
+urlpatterns += [path("market-drift",market_drift_status)]
