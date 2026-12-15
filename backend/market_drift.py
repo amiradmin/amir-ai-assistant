@@ -16,4 +16,4 @@ def status(request):
     return Response(dict(status="RESEARCH_ONLY",version="v20-r1",
         monitor=dict(monitor[1],checked_at=monitor[0].isoformat()) if monitor else None,
         events=[dict(id=r[0],created_at=r[1].isoformat(),scope=r[2],status=r[3],details=r[4]) for r in events],
-        note="Monitoring only. Recent and preceding observation windows are disjoint, not fixed calendar periods. Thresholds are descriptive and unvalidated. Stale data may reflect a closed market. No automatic retraining, promotion or changes to trading decisions."))
+        note="Monitoring only. Recent and preceding observation windows are disjoint, not fixed calendar periods. Thresholds are descriptive and unvalidated. Stale data may reflect a closed market. V20 itself does not trigger retraining. V22 independently checks eligible persistent DQN error drift in the scheduler. No automatic promotion or trading changes."))
