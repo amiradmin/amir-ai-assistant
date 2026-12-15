@@ -2,7 +2,7 @@ import React,{useEffect,useState,useRef} from 'react';
 import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 import {replayStrategies} from './strategyBacktest.js';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
-const endpoints={strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
+const endpoints={strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
 const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
@@ -295,6 +295,18 @@ function StrategyForward({item,now}){
  <h3>Recent recorded patterns</h3><div className="dc-table"><table><thead><tr>{['Origin','Strategy','Conditions','Direction','Selection','Outcome','Net bps (2 cost)'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.recent??[]).map(r=><tr key={r.origin+r.strategy}><td>{stamp(r.origin)}</td><td>{labels[r.strategy]}</td><td>{r.pattern.passed}/5</td><td>{r.pattern.side}</td><td>{words(r.pattern.selection)}</td><td>{words(r.outcome?.status??(r.selected?'PENDING':'NOT_SELECTED'))}</td><td>{fmt(r.outcome?.net_bps)}</td></tr>)}</tbody></table></div>
  <small>{data?.note??'Awaiting worker.'} Strategy regime labels are fixed V15 heuristics. Scores and returns are not probabilities or evidence of live profitability.</small></section>;
 }
+function StrategyAdaptive({item,now}){
+ const data=item?.data,latest=data?.latest,m=data?.metrics,g=data?.gates,monitor=data?.monitor;
+ const age=now-Date.parse(monitor?.checked_at),ready=!item?.error&&monitor?.status==='RECORDED'&&Number.isFinite(age)&&age>=-5000&&age<=60000&&latest?.origin===monitor.origin&&Date.parse(latest.origin)<=now&&now<Date.parse(latest.entry_at);
+ const d=ready?latest.decision:null,labels=Object.fromEntries(STRATEGIES);
+ return <section className="panel" id="strategy-adaptive"><div className="heading"><div><h2>V16 · Adaptive strategy selection</h2><p>M15 · prospective research policy · {data?.version??'v16-r1'}</p></div></div>
+ <div className="dc-hero"><div><small>Current research selection</small><h2>{d?.side??'WAIT'}</h2><p>{d?.strategy?labels[d.strategy]:words(d?.reason??'WAITING_FOR_CURRENT_SOURCE')}</p></div><div><small>Worker status</small><h3>{item?.error?'API unavailable':!ready?'Awaiting current decision':'Recorded'}</h3><small>{stamp(monitor?.checked_at)}</small></div></div>
+ <p>Evidence gates: {g?.global_n??30} completed global outcomes · {g?.regime_n??20} in regime · {g?.min_days??10} distinct UTC dates in each · positive full-history and discounted expectancy after {g?.stress_cost??5} bps costs.</p>
+ <div className="dc-table"><table><thead><tr>{['Strategy','Direction','Regime','Global n','Regime n','Regime days','Global stress bps','Regime stress bps','Recent regime stress bps','Gate'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(d?.candidates??[]).map(c=><tr key={c.strategy}><td>{labels[c.strategy]}</td><td>{c.side}</td><td>{words(c.regime)}</td><td>{c.global_stats.n}</td><td>{c.regime_stats.n}</td><td>{c.regime_stats.days}</td><td>{fmt(c.global_stats.stress_bps)}</td><td>{fmt(c.regime_stats.stress_bps)}</td><td>{fmt(c.score)}</td><td>{c.eligible?'Eligible for research':c.reasons.map(words).join(' · ')}</td></tr>)}</tbody></table></div>
+ <h3>Independent forward policy performance · 2 bps</h3><div className="dc-grid">{[['Recorded origins',m?.origins??'—'],['WAIT',m?.wait??'—'],['Selected',m?.selected??'—'],['Completed',m?.completed??'—'],['Pending',m?.pending??'—'],['Unresolved',m?.unresolved??'—'],['Positive rate',pct(m?.win_rate)],['Expectancy bps',fmt(m?.expectancy_bps)],['Additive net bps',fmt(m?.net_bps)]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
+ <div className="dc-table"><table><thead><tr>{['Origin','Strategy','Side','Reason','Outcome','Net bps'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.recent??[]).map(r=><tr key={r.origin}><td>{stamp(r.origin)}</td><td>{labels[r.decision.strategy]??'—'}</td><td>{r.decision.side}</td><td>{words(r.decision.reason)}</td><td>{words(r.outcome?.status??(r.decision.strategy?'PENDING':'WAIT'))}</td><td>{fmt(r.outcome?.net_bps)}</td></tr>)}</tbody></table></div>
+ <small>{data?.note??'Awaiting worker.'} Thresholds are experimental, and neither eligibility nor positive historical evidence guarantees profitability.</small></section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -355,6 +367,7 @@ export default function DecisionCenter({onNavigate}){
   <StrategyIntelligence snapshot={s} now={now}/>
   <StrategyBacktest/>
   <StrategyForward item={s.strategyForward} now={now}/>
+  <StrategyAdaptive item={s.strategyAdaptive} now={now}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
