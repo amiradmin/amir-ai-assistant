@@ -196,3 +196,6 @@ urlpatterns += [path("live-chart/candles",live_chart_candles)]
 
 from .chart_positions import positions as chart_positions
 urlpatterns += [path("chart-positions",chart_positions)]
+
+from .rolling_forecast import performance as rolling_forecast
+urlpatterns += [path("rolling-forecast",rolling_forecast)]
