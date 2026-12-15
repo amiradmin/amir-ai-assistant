@@ -1104,6 +1104,46 @@ function KalmanOnlineV9(){
  </details>;
 }
 
+function KalmanOnlineV10(){
+ const [data,setData]=useState(null),[error,setError]=useState(''),[horizon,setHorizon]=useState(5),[cohort,setCohort]=useState('CORE'),[post,setPost]=useState(true),[scope,setScope]=useState('GLOBAL');
+ const [open,setOpen]=useState(()=>{try{return localStorage.getItem('kalman-online-v10-open')==='1'}catch{return false}});
+ useEffect(()=>{
+  if(!open)return;
+  const c=new AbortController();let pending=false;
+  async function poll(){
+   if(pending||c.signal.aborted)return;pending=true;
+   try{const response=await fetch('/api/kalman-online/v10?timeframe=M15',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('V10 API returned '+response.status);
+    const v=await response.json();if(!c.signal.aborted){setData(v);setError('')}
+   }catch(e){if(!c.signal.aborted){setData(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{c.abort();clearInterval(timer)};
+ },[open]);
+ const group=data?.cohorts?.[cohort],h=group?.horizons?.find(v=>v.horizon===horizon);
+ const selected=h?.scopes?.[scope],minimum=data?.minimum_completed??30;
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—',pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
+ const age=data?.monitor?.checked_at?(Date.now()-Date.parse(data.monitor.checked_at))/1000:null;
+ const status=error?'API unavailable':!data?'Loading':Number.isFinite(age)&&age>60?'Worker heartbeat stale':(data.monitor?.status??data.status??'Unknown').replaceAll('_',' ');
+ const names=cohort==='CORE'?['ORIGINAL','ADAPTIVE','DQN_V4','DQN_V5']:['ORIGINAL','ADAPTIVE','DQN_V4','DQN_V5','RIDGE_RECORDED'];
+ return <details open={open} onToggle={e=>{const v=e.currentTarget.open;setOpen(v);try{localStorage.setItem('kalman-online-v10-open',v?'1':'0')}catch{}}} style={{marginTop:14}}>
+  <summary>Reinforcement Learning Kalman V10 · forward directional reward learning</summary>
+  <p>Separate BUY and SELL expert weights, regime-specific learning and consensus abstention. Research classifications only, not calibrated probabilities or executable trade signals.</p>
+  {error&&<p role="alert">{error}</p>}
+  <p>{status} · artifact {data?.artifact_id?.slice(0,12)??'Waiting'} · {group?.recorded_origins??0} recorded origins · {group?.pending_horizons??0} unresolved horizons</p>
+  <div style={{display:'flex',gap:12,flexWrap:'wrap'}}><label>Expert cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core · 4 experts</option><option value="RIDGE_MATCHED">Matched Ridge · 5 experts</option></select></label><label>Horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(v=><option key={v} value={v}>+{v} · {v*15} min</option>)}</select></label><label>Weight scope <select value={scope} onChange={e=>setScope(e.target.value)}>{['GLOBAL','BULLISH_TREND','BEARISH_TREND','RANGE_BOUND','HIGH_VOLATILITY','VOLATILITY_COMPRESSION'].map(v=><option key={v} value={v}>{v.replaceAll('_',' ')}</option>)}</select></label></div>
+  <p>Global completed outcomes: {h?.learned_n??0} / {minimum} warmup · {h?.learned_n>=minimum?'Directional vote enabled':'WAIT during warmup'}</p>
+  <progress style={{width:'100%'}} max={minimum} value={Math.min(h?.learned_n??0,minimum)}/>
+  <p>Selected scope: {selected?.n??0} completed · {scope==='GLOBAL'?'Global weights':(selected?.n??0)>=(data?.minimum_regime??50)?'Regime eligible':'Global fallback until '+(data?.minimum_regime??50)+' completed'} · assumed round-trip cost {data?.cost_bps??2} bps</p>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Expert','BUY weight','BUY samples','BUY accuracy','SELL weight','SELL samples','SELL accuracy'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{names.map(k=>{const e=selected?.experts?.[k];return <tr key={k}><td>{k}</td><td>{pct(selected?.weights?.buy?.[k]??1/names.length)}</td><td>{e?.buy?.n??0}</td><td>{pct(e?.buy?.n?e.buy.hits/e.buy.n:null)}</td><td>{pct(selected?.weights?.sell?.[k]??1/names.length)}</td><td>{e?.sell?.n??0}</td><td>{pct(e?.sell?.n?e.sell.hits/e.sell.n:null)}</td></tr>})}</tbody></table></div>
+  {h?.latest&&<><h3>Latest recorded directional classification</h3><p>Origin {new Date(h.latest.origin).toLocaleString()} · issued {new Date(h.latest.issued_at).toLocaleString()} · target {new Date(h.latest.target).toLocaleString()}</p><p><strong>{action(h.latest.actions.V10_DIRECTIONAL)}</strong> · BUY vote {pct(h.latest.scores.buy)} · SELL vote {pct(h.latest.scores.sell)} · {h.latest.regime} · policy {h.latest.scope}</p><small>Vote threshold {pct(data?.minimum_vote??.65)}; vote scores are not probabilities.</small></>}
+  <h3>Matched forward directional performance</h3>
+  <label><input type="checkbox" checked={post} onChange={e=>setPost(e.target.checked)}/> Only forecasts issued after global warmup</label>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origins','BUY accuracy','SELL accuracy','Nonoverlap signals','Nonoverlap accuracy','Net bps/origin','5-day net interval'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries((post?h?.post_warmup_metrics:h?.metrics)??{}).map(([k,m])=><tr key={k}><td>{k}</td><td>{m.all_origins.n}</td><td>{pct(m.buy.accuracy)} ({m.buy.n})</td><td>{pct(m.sell.accuracy)} ({m.sell.n})</td><td>{m.nonoverlap.signals}</td><td>{pct(m.nonoverlap.directional_accuracy)}</td><td>{num(m.nonoverlap.mean_net_bps_per_origin)}</td><td>{m.net_interval?.['5']?.interval?.map(num).join(' to ')??'Insufficient blocks'}</td></tr>)}</tbody></table></div>
+  <small>{data?.note}</small>
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1214,6 +1254,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanResidualV7Research key="residual-v7"/>}
   {timeframe==="M15"&&<KalmanResidualV8Research key="residual-v8"/>}
   {timeframe==="M15"&&<KalmanOnlineV9 key="online-v9"/>}
+  {timeframe==="M15"&&<KalmanOnlineV10 key="online-v10"/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
