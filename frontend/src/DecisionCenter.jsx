@@ -99,7 +99,34 @@ function priorLevels(bars,end,step){
  const prior=window.slice(0,-1);
  return [['Support',Math.min(...prior.map(b=>b.low)),'#34d399'],['Resistance',Math.max(...prior.map(b=>b.high)),'#fb7185']];
 }
-function Outlook({bars,rows,setup,overlays,missing,tf,now}){
+function riskEstimate(p){
+ const positive=k=>p[k].trim()!==''&&Number.isFinite(Number(p[k]))&&Number(p[k])>0;
+ const numeric=['entry','stop','target'].every(positive),e=Number(p.entry),sl=Number(p.stop),tp=Number(p.target),d=p.side==='BUY'?1:-1;
+ if(!numeric)return {issue:'Choose entry, stop and target prices.'};
+ const distance=d*(e-sl),reward=d*(tp-e);
+ if(distance<=0||reward<=0)return {issue:'Invalid stop or target for '+p.side+'.'};
+ if(p.cost.trim()===''||!Number.isFinite(Number(p.cost))||Number(p.cost)<0)return {issue:'Enter estimated round-trip cost per ounce, including spread, commission and slippage.'};
+ const cost=Number(p.cost),loss=distance+cost,net=reward-cost,rr=net/loss;
+ const base={distance,reward,loss,net,rr};
+ if(net<=0)return {...base,issue:'Target does not cover estimated costs.'};
+ if(!['budget','contract','step','minLot','maxLot'].every(positive))return {...base,issue:'Enter USD risk budget and all broker volume specifications.'};
+ const contract=Number(p.contract),step=Number(p.step),minimum=Number(p.minLot),maximum=Number(p.maxLot),budget=Number(p.budget);
+ if(maximum<minimum)return {...base,issue:'Maximum volume must be at least minimum volume.'};
+ const cap=Math.min(maximum,budget/(loss*contract));
+ if(!Number.isFinite(cap)||cap<minimum)return {...base,issue:'Risk budget cannot cover the minimum lot.'};
+ let units=Math.floor((cap-minimum)/step),lots=Number((minimum+units*step).toFixed(8));
+ if(lots>cap&&units>0){units--;lots=Number((minimum+units*step).toFixed(8))}
+ const exposure=lots*contract,risk=exposure*loss,profit=exposure*net;
+ if(![lots,risk,profit,exposure].every(Number.isFinite)||lots<minimum||lots>maximum||risk>budget)return {...base,issue:'No valid volume within the specified risk budget.'};
+ return {...base,lots,risk,profit,exposure,issue:''};
+}
+const emptyPrices={entry:'',stop:'',target:''};
+function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
+ const [plannerOpen,setPlannerOpen]=useState(false),[pick,setPick]=useState(null);
+ const estimate=riskEstimate(plan);
+ function editPlan(k,v){setPlan(p=>({...p,[k]:v}))}
+ function choosePrice(p){if(!pick)return;editPlan(pick,p.toFixed(2));setPick(null)}
+
  const [tech,setTech]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('decision-center-tech-v1')||'{}');return {sr:v.sr!==false,ema20:v.ema20!==false,ema50:v.ema50===true,ema200:v.ema200===true,rsi:v.rsi===true,macd:v.macd===true}}catch{return {sr:true,ema20:true,ema50:false,ema200:false,rsi:false,macd:false}}});
  function toggleTech(key,on){setTech(v=>{const next={...v,[key]:on};try{localStorage.setItem('decision-center-tech-v1',JSON.stringify(next))}catch{}return next})}
  const [count,setCount]=useState(48),[anchor,setAnchor]=useState(null),[cursor,setCursor]=useState(null);
@@ -123,7 +150,8 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const structure=priorLevels(valid,end,frames[tf]);
  const oscillators=tech.rsi||tech.macd?oscillatorSeries(valid.slice(0,end),frames[tf]).slice(start,end):[];
  const emaLines=TECH.slice(1).map(([key,label,color])=>({key,label,color,values:techRows.map(v=>v[key]??null)}));
- const all=[...emaLines.filter(v=>tech[v.key]).flatMap(v=>v.values),...(tech.sr?structure.map(v=>v[1]):[]),...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
+ const manualLevels=plannerOpen? [['Manual entry',plan.entry,'#60a5fa'],['Manual stop',plan.stop,'#fb7185'],['Manual target',plan.target,'#34d399']].filter(v=>v[1].trim()!==''&&Number.isFinite(Number(v[1]))&&Number(v[1])>0).map(([label,p,color])=>[label,Number(p),color]):[];
+ const all=[...manualLevels.map(v=>v[1]),...emaLines.filter(v=>tech[v.key]).flatMap(v=>v.values),...(tech.sr?structure.map(v=>v[1]):[]),...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
  const min=Math.min(...all),max=Math.max(...all),pad=Math.max((max-min)*.08,.01),lo=min-pad,hi=max+pad;
  const split=atLatest?754:900,dx=30,span=split-14,bodyWidth=Math.max(2,Math.min(12,span/Math.max(1,history.length)*.62));
  const y=p=>20+(hi-p)/(hi-lo)*240,x=i=>14+i*span/Math.max(1,history.length-1);
@@ -157,15 +185,20 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  {tech.sr&&(structure.length?structure.map(([label,p,color])=><button key={label} style={{color}} onClick={()=>void copyExact(p)}>{label} {fmt(p)} · Copy</button>):<small>Support / resistance: need 21 consecutive verified bars</small>)}
  {emaLines.filter(v=>tech[v.key]).map(v=><small key={v.key} style={{color:v.color}}>{v.label}: {Number.isFinite(v.values.at(-1))?fmt(v.values.at(-1)):'Warming up / data gap'}</small>)}
  </div>
- <small>Scroll to zoom · Shift-scroll or drag to pan · Click chart to copy crosshair price</small>
+ <div className="dc-controls"><button aria-expanded={plannerOpen} onClick={()=>{setPlannerOpen(v=>!v);setPick(null)}}>{plannerOpen?'Hide manual risk planner':'Open manual risk planner'}</button>{plannerOpen&&<><button aria-pressed={pick===null} onClick={()=>setPick(null)}>Copy mode</button>{[['entry','Entry'],['stop','Stop'],['target','Target']].map(([key,label])=><button key={key} className={pick===key?'active':''} aria-pressed={pick===key} onClick={()=>setPick(v=>v===key?null:key)}>Pick {label}</button>)}</>}</div>
+ <small role="status">{pick?'Click a chart price to set '+pick+'; then returns to copy mode.':'Scroll to zoom · Shift-scroll or drag to pan · Click chart to copy crosshair price'}</small>
  <svg ref={svgRef} viewBox="0 0 1000 300" width="100%" role="img" aria-label={tf+" candles and experimental forecast overlays"} style={{touchAction:'pan-y',cursor:'crosshair'}}
  onPointerDown={e=>{if(e.button!==0||!e.isPrimary)return;const p=point(e);if(!inPlot(p))return;drag.current={x:p.x,end,count,clientX:e.clientX,clientY:e.clientY,id:e.pointerId,moved:false,pixelsPerBar:span/Math.max(1,history.length-1)};e.currentTarget.setPointerCapture(e.pointerId)}}
  onPointerMove={e=>{const p=point(e);if(!p)return;if(drag.current){const d=drag.current;if(d.id!==e.pointerId)return;if(Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)>5)d.moved=true;if(!d.moved){setCursor(p);return}const next=Math.max(Math.min(n,d.count),Math.min(n,d.end+Math.round((d.x-p.x)/d.pixelsPerBar)));setAnchor(next>=n?null:valid[next-1]?.time??null);setCursor(null)}else setCursor(p)}}
- onPointerUp={e=>{const d=drag.current;if(!d||d.id!==e.pointerId)return;drag.current=null;const p=point(e);if(!d.moved&&Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<=5&&inPlot(p)){setCursor(p);void copyPrice(p)}}} onPointerCancel={()=>{drag.current=null;setCursor(null)}} onLostPointerCapture={()=>{drag.current=null}} onPointerLeave={()=>{if(!drag.current)setCursor(null)}}>
+ onPointerUp={e=>{const d=drag.current;if(!d||d.id!==e.pointerId)return;drag.current=null;const p=point(e);if(!d.moved&&Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<=5&&inPlot(p)){setCursor(p);if(pick)choosePrice(priceAt(p));else void copyPrice(p)}}} onPointerCancel={()=>{drag.current=null;setCursor(null)}} onLostPointerCapture={()=>{drag.current=null}} onPointerLeave={()=>{if(!drag.current)setCursor(null)}}>
   {[0,1,2,3,4].map(i=>{const p=hi-(hi-lo)*i/4;return <g key={i}><line x1="10" x2="915" y1={y(p)} y2={y(p)} stroke="#8996a9" opacity=".23"/><text x="920" y={y(p)+4} fontSize="12" fill="currentColor">{fmt(p)}</text></g>})}
   {history.map((b,i)=>{const c=b.close>=b.open?'#20c997':'#f05268';return <g key={b.time}><line x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} stroke={c}/><rect x={x(i)-bodyWidth/2} y={Math.min(y(b.open),y(b.close))} width={bodyWidth} height={Math.max(1,Math.abs(y(b.open)-y(b.close)))} fill={c}/></g>})}
   {tech.sr&&structure.map(([label,p,color])=><g key={label} pointerEvents="none"><line x1="14" x2={atLatest?915:split} y1={y(p)} y2={y(p)} stroke={color} strokeWidth="1.4" strokeDasharray="7 4"/><text x="20" y={y(p)-4} fontSize="11" fill={color}>{label} {fmt(p)}</text></g>)}
   {emaLines.filter(v=>tech[v.key]).map(line=>{const segments=[];line.values.forEach((v,i)=>{if(!Number.isFinite(v))return;if(i===0||!Number.isFinite(line.values[i-1]))segments.push([]);segments.at(-1).push(x(i)+','+y(v))});return <g key={line.key} pointerEvents="none">{segments.map((points,i)=><polyline key={i} points={points.join(' ')} stroke={line.color} strokeWidth="1.5" fill="none"/>)}</g>})}
+  {manualLevels.length>0&&<g pointerEvents="none">
+   {estimate.distance>0&&estimate.reward>0&&<><rect x="14" width={(atLatest?915:split)-14} y={Math.min(y(Number(plan.entry)),y(Number(plan.stop)))} height={Math.abs(y(Number(plan.entry))-y(Number(plan.stop)))} fill="#fb7185" opacity=".08"/><rect x="14" width={(atLatest?915:split)-14} y={Math.min(y(Number(plan.entry)),y(Number(plan.target)))} height={Math.abs(y(Number(plan.entry))-y(Number(plan.target)))} fill="#34d399" opacity=".08"/></>}
+   {manualLevels.map(([label,p,color])=><g key={label}><line x1="14" x2={atLatest?915:split} y1={y(p)} y2={y(p)} stroke={color} strokeWidth="1.7" strokeDasharray="3 3"/><text x="390" y={y(p)-4} fontSize="11" fill={color}>{label} {fmt(p)}</text></g>)}
+  </g>}
   <line x1={split} x2={split} y1="8" y2="268" stroke="currentColor" opacity=".5" strokeDasharray="4 4"/>
   {levels.map(([label,p,c])=><g key={label}><line x1={split} x2="915" y1={y(p)} y2={y(p)} stroke={c} strokeDasharray="4 3"/><title>{label}: {fmt(p)}</title></g>)}
   {prices.length===5&&<><polyline points={[reference,...prices].map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="2" strokeDasharray="4 3"/>{prices.map((p,i)=>{const prev=i?prices[i-1]:reference,c=rows[i].decision.action===1?'#20c997':rows[i].decision.action===-1?'#f05268':'#8996a9';return <g key={i}><rect x={split+(i+1)*dx-5} y={Math.min(y(prev),y(p))} width="10" height={Math.max(2,Math.abs(y(prev)-y(p)))} fill={c} opacity=".7"/><title>+{i+1} · {fmt(p)} · {action(rows[i].decision.action)}</title><text x={split+(i+1)*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i+1}</text></g>})}</>}
@@ -174,12 +207,22 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
   {!prices.length&&visibleOverlays.length>0&&[1,2,3,4,5].map(i=><text key={i} x={split+i*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i}</text>)}
   <text x="14" y="286" fill="currentColor" fontSize="12">Closed {tf} candles</text>
   {cursor&&cursor.x>=14&&cursor.x<=915&&cursor.y>=20&&cursor.y<=260&&<g pointerEvents="none"><line x1={cursor.x} x2={cursor.x} y1="8" y2="268" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><line x1="10" x2="915" y1={cursor.y} y2={cursor.y} stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><rect x="918" y={cursor.y-10} width="80" height="20" rx="3" fill="#354154"/><text x="922" y={cursor.y+4} fill="#fff" fontSize="12">{fmt(priceAt(cursor))}</text></g>}
- </svg>{tech.rsi&&<OscillatorPanel kind="rsi" values={oscillators} history={history} split={split} cursor={cursor}/>} {tech.macd&&<OscillatorPanel kind="macd" values={oscillators} history={history} split={split} cursor={cursor}/>}<div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div><div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div><small>Support/resistance = prior 20 completed highs/lows, excluding the selected final candle. EMA uses an SMA seed and resets on missing or unverified bars. RSI uses Wilder smoothing; MACD uses SMA-seeded EMAs. Indicators reset at missing or unverified bars. Values are calculated only through the visible window end; not trade signals.</small></>;
+ </svg>{tech.rsi&&<OscillatorPanel kind="rsi" values={oscillators} history={history} split={split} cursor={cursor}/>} {tech.macd&&<OscillatorPanel kind="macd" values={oscillators} history={history} split={split} cursor={cursor}/>}<div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div>
+ {plannerOpen&&<section style={{border:'1px solid #354154',borderRadius:8,padding:12,margin:'12px 0'}}>
+ <div className="heading"><h3>Manual entry &amp; risk planner</h3><span>Hypothetical · USD</span></div>
+ <div className="dc-controls"><label>Direction <select value={plan.side} onChange={e=>editPlan('side',e.target.value)}><option>BUY</option><option>SELL</option></select></label><button onClick={()=>{setPlan(p=>({...p,...emptyPrices}));setPick(null)}}>Clear prices</button></div>
+ <div className="dc-grid">{[['entry','Entry price'],['stop','Stop loss'],['target','Take profit']].map(([key,label])=><div key={key}><label>{label}<input type="number" step="0.01" min="0" value={plan[key]} onChange={e=>editPlan(key,e.target.value)}/></label><button disabled={plan[key].trim()===''||!Number.isFinite(Number(plan[key]))||Number(plan[key])<=0} onClick={()=>void copyExact(Number(plan[key]))}>Copy {label}</button></div>)}</div>
+ <div className="dc-grid">{[['budget','Risk budget (USD)'],['contract','Contract size (oz / lot)'],['step','Lot increment'],['minLot','Minimum lot'],['maxLot','Maximum lot'],['cost','Round-trip cost (USD / oz)']].map(([key,label])=><label key={key}>{label}<input type="number" step="any" min="0" value={plan[key]} placeholder="Enter value" onChange={e=>editPlan(key,e.target.value)}/></label>)}</div>
+ <div className="dc-grid">{[['Net reward / risk',Number.isFinite(estimate.rr)?fmt(estimate.rr)+':1':'—'],['Risk per ounce',fmt(estimate.loss)],['Estimated volume (lots)',Number.isFinite(estimate.lots)?String(estimate.lots):'—'],['Exposure (oz)',fmt(estimate.exposure)],['Estimated stop loss (USD)',fmt(estimate.risk)],['Estimated target gain (USD)',fmt(estimate.profit)]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
+ {estimate.issue&&<p role="status">{estimate.issue}</p>}
+ <small>Enter the actual XAUUSD broker contract size, volume limits and increments from MT5. USD amounts are not cent-account units. Volume is rounded down within the supplied constraints. Estimated costs are per ounce for the complete trade. Actual loss can exceed the estimate due to gaps, slippage, swaps or changing costs. Margin and free equity are not checked. Manual prices are independent of AI forecasts; no order is submitted.</small>
+ </section>}<div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div><small>Support/resistance = prior 20 completed highs/lows, excluding the selected final candle. EMA uses an SMA seed and resets on missing or unverified bars. RSI uses Wilder smoothing; MACD uses SMA-seeded EMAs. Indicators reset at missing or unverified bars. Values are calculated only through the visible window end; not trade signals.</small></>;
 }
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
  async function toggleFullscreen(){setFullError('');try{if(document.fullscreenElement===chartPanel.current){await document.exitFullscreen()}else if(chartPanel.current?.requestFullscreen){await chartPanel.current.requestFullscreen()}else throw Error('Fullscreen not supported')}catch{setFullError('Fullscreen unavailable in this browser.')}}
+ const [plan,setPlan]=useState({side:'BUY',...emptyPrices,budget:'',contract:'',step:'',minLot:'',maxLot:'',cost:''});
  const [chartFrame,setChartFrame]=useState(()=>{try{const tf=localStorage.getItem('decision-center-chart-frame');return Object.hasOwn(frames,tf)?tf:'M15'}catch{return 'M15'}});
  const {snapshot:s,clock:now,refresh}=useSnapshot(chartFrame),[cohort,setCohort]=useState('CORE');
  function selectFrame(tf){setChartFrame(tf);try{localStorage.setItem('decision-center-chart-frame',tf)}catch{}}
@@ -218,7 +261,7 @@ export default function DecisionCenter({onNavigate}){
  const n9=group('v9')?.horizons??[],n10=group('v10')?.horizons??[];
  const summary=v12?.nonoverlap;
  return <div className="decision-center">
-  <section className="panel"><div className="heading"><div><h2>XAUUSD · V13.5 Decision Center</h2><p>Unified forward research · read only · no automatic execution</p></div><button onClick={refresh}>Refresh</button></div>
+  <section className="panel"><div className="heading"><div><h2>XAUUSD · V13.6 Decision Center</h2><p>Unified forward research · read only · no automatic execution</p></div><button onClick={refresh}>Refresh</button></div>
    <div className="dc-controls"><label>Expert cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core</option><option value="RIDGE_MATCHED">Matched Ridge</option></select></label><button onClick={()=>onNavigate('Kalman Filter')}>Detailed model research</button></div>
    <div className="dc-hero"><div><small>Current paper classification</small><h2 className={accepted?(plan.action===1?'green':'red'):''}>{classification}</h2><p>{reasons.join(' · ')}</p></div><div><small>Verified reference close</small><h2>{currentMarket?fmt(ref):'—'}</h2><small>{currentMarket?stamp(new Date(origin).toISOString()):'No current verified close'}</small></div></div>
    <div className="dc-grid">{[['Regime',d?words(d.regime):'—'],['BUY / SELL vote',d?pct(d.buy_score)+' / '+pct(d.sell_score):'—'],['Expected +75m close',fmt(d?.v9_price)],['Horizon alignment',d?d.alignment+'/5':'—'],['Entry zone',accepted?fmt(plan.entry_low)+' – '+fmt(plan.entry_high):'—'],['Stop loss',accepted?fmt(plan.stop):'—'],['Take profit',accepted?fmt(plan.target):'—'],['Worst net reward/risk',accepted?fmt(plan.net_rr_worst)+':1':'—'],['Expert dispersion (bps)',fmt(d?.spread_bps)],['Setup expiry',accepted?stamp(latest.entry_at):'—']].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
@@ -227,7 +270,7 @@ export default function DecisionCenter({onNavigate}){
   <section ref={chartPanel} className="panel dc-chart-panel" style={fullscreen?{overflow:'auto',height:'100%',width:'100%',background:'#111827',padding:20,boxSizing:'border-box'}:undefined}><div className="heading"><h2>Price outlook · {chartFrame}</h2><button onClick={toggleFullscreen} aria-pressed={fullscreen}>{fullscreen?'Exit fullscreen (Esc)':'Fullscreen chart'}</button></div>{fullError&&<small role="status">{fullError}</small>}<div className="tabs" aria-label="Chart timeframe">{Object.keys(frames).map(tf=><button key={tf} className={tf===chartFrame?"active":""} aria-pressed={tf===chartFrame} onClick={()=>selectFrame(tf)}>{tf}</button>)}</div><small>Decision engine remains M15. Other timeframes are independent research views.</small>
    <div className="dc-controls">{[['original','Original Kalman','#e5b844'],['ridge','Ridge','#20c997'],['v9','V9 / V11','#38bdf8']].map(([key,label,color])=><label key={key} style={{color}}><input type="checkbox" checked={visibility[key]} disabled={key==='v9'&&chartFrame!=='M15'} onChange={e=>toggle(key,e.target.checked)}/> {label}</label>)}</div>
    <div className="dc-grid"><Metric label="Original Kalman" value={originalStatus} detail="Independent calculated estimate"/><Metric label="Ridge" value={ridgeStatus} detail="Independent recorded shadow forecast"/><Metric label="V9 / V11" value={chartFrame!=='M15'?'M15 only':currentFive?'Current matched forecast':'Awaiting matched forecast'} detail="Forward learning pipeline"/></div>
-   <Outlook key={chartFrame} tf={chartFrame} now={now} bars={chartBars} rows={chartFrame==='M15'&&currentFive&&visibility.v9?five:[]} setup={chartFrame==='M15'&&accepted?plan:null} overlays={overlays} missing={visibility.original||visibility.ridge||(chartFrame==='M15'&&visibility.v9)?'Waiting for selected models':'All models hidden'}/>
+   <Outlook key={chartFrame} plan={plan} setPlan={setPlan} tf={chartFrame} now={now} bars={chartBars} rows={chartFrame==='M15'&&currentFive&&visibility.v9?five:[]} setup={chartFrame==='M15'&&accepted?plan:null} overlays={overlays} missing={visibility.original||visibility.ridge||(chartFrame==='M15'&&visibility.v9)?'Waiting for selected models':'All models hidden'}/>
    <small>Amber = calculated Kalman · green dashed = recorded Ridge · cyan = V9. Projected candle bodies use predicted closes, not predicted highs/lows. Independent overlays do not bypass the V11/V12 decision gates. Stop and target lines are hypothetical.</small>
    <div className="dc-table"><table><thead><tr>{['Horizon','Original Kalman','Recorded Ridge','V9 close','V10 direction','V11 classification','Alignment','Reason'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{[1,2,3,4,5].map((h,i)=>{const v=chartFrame==='M15'&&currentFive?five[i].decision:null;return <tr key={h}><td>+{h*frames[chartFrame]/60}m</td><td>{fmt(original[i])}</td><td>{fmt(ridge[i])}</td><td>{fmt(v?.v9_price)}</td><td>{action(v?.v10_direction)}</td><td>{action(v?.action)}</td><td>{v?v.alignment+'/5':'—'}</td><td>{v?.reasons?.map(words).join(' · ')??(chartFrame==='M15'?'Awaiting matched forecast':'V9 / V11 M15 only')}</td></tr>})}</tbody></table></div>
   </section>
