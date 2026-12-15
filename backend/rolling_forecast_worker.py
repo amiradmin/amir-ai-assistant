@@ -4,6 +4,7 @@ from datetime import datetime,timezone,timedelta
 from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
+from assistant.rolling_ensemble import KEY,WINDOW as LEARN_WINDOW,weights,blend
 SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
  version TEXT NOT NULL,frame TEXT NOT NULL CHECK(frame IN ('M5','M15')),
  origin TIMESTAMPTZ NOT NULL,horizon INTEGER NOT NULL CHECK(horizon BETWEEN 1 AND 5),
@@ -12,6 +13,8 @@ SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
  PRIMARY KEY(version,frame,origin,horizon),
  CHECK(issued_at>=origin AND issued_at<origin+interval '1 minute' AND issued_at<target)
 );
+ALTER TABLE rolling_forecast_v1 ADD COLUMN IF NOT EXISTS learning JSONB;
+CREATE INDEX IF NOT EXISTS rolling_forecast_learning ON rolling_forecast_v1(version,frame,horizon,origin DESC) WHERE actual IS NOT NULL;
 CREATE INDEX IF NOT EXISTS rolling_forecast_pending ON rolling_forecast_v1(target) WHERE actual IS NULL;
 CREATE TABLE IF NOT EXISTS rolling_forecast_monitor(id INTEGER PRIMARY KEY CHECK(id=1),checked_at TIMESTAMPTZ NOT NULL,payload JSONB NOT NULL);"""
 def monitor(conn,status,**kw):
@@ -43,11 +46,22 @@ def cycle():
         count=conn.execute("SELECT count(*) FROM rolling_forecast_v1 WHERE version=%s AND origin=%s",(VERSION,o)).fetchone()[0]
         if count:monitor(conn,"RECORDED" if count==10 else "INCOMPLETE_COHORT",**info);return
         rows=[(frame,r) for frame,step in FRAMES.items() for r in predict(history,origin,step)]
+        # Only outcomes known by the decision cutoff, strictly earlier origins.
+        # A fixed phase/horizon has one origin per target, reducing duplicate labels.
+        for frame,r in rows:
+            history_rows=conn.execute("""SELECT predictions,actual,reference FROM rolling_forecast_v1
+              WHERE version=%s AND frame=%s AND horizon=%s AND origin<%s
+              AND actual IS NOT NULL AND evaluated_at<=%s
+              AND MOD(EXTRACT(EPOCH FROM origin)::bigint,%s)=%s
+              ORDER BY origin DESC LIMIT %s""",(VERSION,frame,r["horizon"],o,cutoff,FRAMES[frame],origin%FRAMES[frame],LEARN_WINDOW)).fetchall()
+            w=weights(history_rows)
+            r["predictions"][KEY]=blend(r["predictions"],w)
+            r["learning"]=dict(n=len(history_rows),weights=w,phase=origin%FRAMES[frame]//60,cutoff=cutoff.isoformat())
         issued=conn.execute("SELECT clock_timestamp()").fetchone()[0]
         if not o<=issued<o+timedelta(seconds=60):monitor(conn,"MISSED_ISSUE_WINDOW",**info);return
         for frame,r in rows:
-            conn.execute("""INSERT INTO rolling_forecast_v1(version,frame,origin,horizon,target,issued_at,reference,predictions)
-              VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",(VERSION,frame,o,r["horizon"],datetime.fromtimestamp(r["target"],timezone.utc),issued,history[-1]["close"],Jsonb(r["predictions"])))
+            conn.execute("""INSERT INTO rolling_forecast_v1(version,frame,origin,horizon,target,issued_at,reference,predictions,learning)
+              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(VERSION,frame,o,r["horizon"],datetime.fromtimestamp(r["target"],timezone.utc),issued,history[-1]["close"],Jsonb(r["predictions"]),Jsonb(r["learning"])))
         monitor(conn,"RECORDED",issued_at=issued.isoformat(),**info)
 def main():
     logging.basicConfig(level=logging.INFO)
