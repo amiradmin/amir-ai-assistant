@@ -914,19 +914,21 @@ function KalmanResearchPages({timeframe}){
  const [page,setPage]=useState(0);
  const labels=timeframe==="M15"?["Market regime","Directional research","Reinforcement learning","Multi-timeframe"]:["Market regime","Directional research"];
  const current=Math.min(page,labels.length-1);
- return <section style={{margin:'16px 0',padding:'12px 0',borderTop:'1px solid #354154'}}>
+ const top=React.useRef(null);
+ const navigate=i=>{setPage(i);top.current?.scrollIntoView({block:"start",behavior:"auto"})};
+ return <section ref={top} style={{scrollMarginTop:16,margin:'16px 0',padding:'12px 0',borderTop:'1px solid #354154'}}>
   <div className="heading"><h3>Kalman research sections</h3><small>Page {current+1} of {labels.length}</small></div>
   <nav aria-label="Kalman research pagination" style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',margin:'10px 0'}}>
-   <button type="button" disabled={current===0} onClick={()=>setPage(current-1)}>Previous</button>
-   {labels.map((label,i)=><button type="button" key={label} aria-current={current===i?'page':undefined} onClick={()=>setPage(i)} style={current===i?{background:'#214c79',borderColor:'#5696e0',color:'#fff'}:{}}>{i+1}. {label}</button>)}
-   <button type="button" disabled={current===labels.length-1} onClick={()=>setPage(current+1)}>Next</button>
+   <button type="button" disabled={current===0} onClick={()=>navigate(current-1)}>Previous</button>
+   {labels.map((label,i)=><button type="button" key={label} aria-current={current===i?'page':undefined} onClick={()=>navigate(i)} style={current===i?{background:'#214c79',borderColor:'#5696e0',color:'#fff'}:{}}>{i+1}. {label}</button>)}
+   <button type="button" disabled={current===labels.length-1} onClick={()=>navigate(current+1)}>Next</button>
   </nav>
-  <div key="0" hidden={current!==0} style={current!==0?{display:'none'}:undefined}>
+  {current===0&&<div key="regime-page">
   <KalmanAdaptiveResearch key={"KalmanAdaptiveResearch-"+timeframe} timeframe={timeframe}/>
   <KalmanRegimeMonitor key={"KalmanRegimeMonitor-"+timeframe} timeframe={timeframe}/>
   <KalmanRegimeSpecialists key={"KalmanRegimeSpecialists-"+timeframe} timeframe={timeframe}/>
-  </div>
-  <div key="1" hidden={current!==1} style={current!==1?{display:'none'}:undefined}>
+  </div>}
+  {current===1&&<div key="direction-page">
   <KalmanDirectionalResearch key={"KalmanDirectionalResearch-"+timeframe} timeframe={timeframe}/>
   <KalmanFeatureResearch key={"KalmanFeatureResearch-"+timeframe} timeframe={timeframe}/>
   <KalmanWalkforward key={"KalmanWalkforward-"+timeframe} timeframe={timeframe}/>
@@ -935,15 +937,15 @@ function KalmanResearchPages({timeframe}){
   {timeframe==="M15"&&<KalmanEnsemble/>}
   {timeframe==="M15"&&<KalmanFeatureSelection/>}
   {timeframe==="M15"&&<DirectionalShadowMonitor/>}
-  </div>
-  {timeframe==="M15"&&<div key="2" hidden={current!==2} style={current!==2?{display:'none'}:undefined}>
+  </div>}
+  {timeframe==="M15"&&current===2&&<div key="rl-page">
   {timeframe==="M15"&&<KalmanBanditResearch/>}
   {timeframe==="M15"&&<KalmanQLearningResearch/>}
   {timeframe==="M15"&&<KalmanDQNResearch/>}
   {timeframe==="M15"&&<KalmanDQNV4Research/>}
   {timeframe==="M15"&&<KalmanDQNV5Research/>}
   </div>}
-  {timeframe==="M15"&&<div key="3" hidden={current!==3} style={current!==3?{display:'none'}:undefined}>
+  {timeframe==="M15"&&current===3&&<div key="multiframe-page">
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   </div>}
  </section>;
@@ -1028,14 +1030,14 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    {uncertainty?.volatility_holdout_coverage&&<><h3>Static vs volatility-aware · matched comparison</h3><p>Volatility scale uses the last {uncertainty.volatility_window} returns at forecast origin. Both methods use the same calibration and holdout predictions.</p><div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Static test coverage','Adaptive test coverage','Static test width','Adaptive test width','Paired live samples','Static live coverage','Adaptive live coverage','Static live width','Adaptive live width'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Array.from({length:5},(_,i)=>{const v=shadow.result?.paired_interval_coverage?.find(r=>r.horizon===i+1);return <tr key={i}><td>+{i+1}</td><td>{pct(100*uncertainty.holdout_coverage[i])}</td><td>{pct(100*uncertainty.volatility_holdout_coverage[i])}</td><td>{fmt(uncertainty.static_mean_width[i])}</td><td>{fmt(uncertainty.volatility_mean_width[i])}</td><td>{v?.n??0}</td><td>{v?pct(100*v.static_coverage):'—'}</td><td>{v?pct(100*v.adaptive_coverage):'—'}</td><td>{fmt(v?.static_mean_width)}</td><td>{fmt(v?.adaptive_mean_width)}</td></tr>})}</tbody></table></div></>}
    <small>These are marginal closing-price intervals, not a simultaneous five-candle confidence region, intrabar high/low forecast, or guaranteed trading range. Live coverage uses only bounds recorded before outcomes.</small>
   </details>}
-  <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
+  <KalmanForecastReview key={"forecast-review-"+timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
-  <KalmanResearchPages key={timeframe} timeframe={timeframe}/>
+  <KalmanResearchPages key={"research-pages-"+timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
   </details>
-  <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
+  <KalmanHistoricalReplay key={"historical-replay-"+timeframe} timeframe={timeframe}/>
   <KalmanOptimizer key={"optimizer-"+timeframe} timeframe={timeframe}/>
   <KalmanHistoricalLearning key={"learning-"+timeframe} timeframe={timeframe}/>
   <KalmanShadowPerformance key={"shadow-"+timeframe} timeframe={timeframe} result={shadow.result} error={shadow.error}/>
