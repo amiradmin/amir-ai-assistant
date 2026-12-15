@@ -124,7 +124,37 @@ function riskEstimate(p){
  return {...base,lots,risk,profit,exposure,issue:''};
 }
 const emptyPrices={entry:'',stop:'',target:''};
+function useLiveChart(tf){
+ const [state,setState]=useState({status:'LOADING',quote:null,candle:null});
+ useEffect(()=>{
+  let stopped=false,busy=false;const c=new AbortController(),step=frames[tf];
+  function fail(status){if(!stopped)setState(p=>({...p,status,quote:null}))}
+  async function poll(){
+   if(stopped||busy)return;busy=true;
+   try{
+    const r=await fetch('/api/live-chart/quote',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(4000)])});
+    if(!r.ok)throw Error('HTTP '+r.status);const q=await r.json();
+    if(stopped)return;
+    if(q.status!=='LIVE'){fail(q.status);return}
+    if(![q.bid,q.ask,q.quote_time,q.server_time].every(Number.isFinite)||q.bid<=0||q.ask<q.bid||q.server_time-q.quote_time<0||q.server_time-q.quote_time>30){fail('INVALID_QUOTE');return}
+    const time=Math.floor(q.quote_time/step)*step,received=Date.now();
+    setState(p=>{
+     if(p.candle&&q.quote_time<p.candle.lastQuote)return {...p,status:'OUT_OF_ORDER',quote:null};
+     const old=p.candle?.time===time?p.candle:null;
+     const candle=old?{...old,high:Math.max(old.high,q.bid),low:Math.min(old.low,q.bid),close:q.bid,lastQuote:q.quote_time}:{time,open:q.bid,high:q.bid,low:q.bid,close:q.bid,lastQuote:q.quote_time,firstQuote:q.quote_time};
+     return {status:'LIVE',quote:{...q,received},candle};
+    });
+   }catch(e){if(!c.signal.aborted)fail('API_UNAVAILABLE')}finally{busy=false}
+  }
+  poll();const timer=setInterval(poll,3000);return()=>{stopped=true;c.abort();clearInterval(timer)}
+ },[tf]);
+ return state;
+}
 function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
+ const live=useLiveChart(tf);
+ const [showLive,setShowLive]=useState(()=>{try{return localStorage.getItem('decision-center-live-v1')!=='0'}catch{return true}});
+ function toggleLive(on){setShowLive(on);try{localStorage.setItem('decision-center-live-v1',on?'1':'0')}catch{}}
+
  const [plannerOpen,setPlannerOpen]=useState(false),[pick,setPick]=useState(null);
  const estimate=riskEstimate(plan);
  function editPlan(k,v){setPlan(p=>({...p,[k]:v}))}
@@ -146,6 +176,12 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
  useEffect(()=>{const el=svgRef.current;if(!el)return;function wheel(e){e.preventDefault();if(e.shiftKey)pan(e.deltaY>0?-Math.max(1,Math.round(count/8)):Math.max(1,Math.round(count/8)));else zoom(e.deltaY>0?1.2:.83)}el.addEventListener('wheel',wheel,{passive:false});return()=>el.removeEventListener('wheel',wheel)},[n,end,count,anchor]);
 
  if(!history.length)return <p>Waiting for closed {tf} bars.</p>;
+ const q=live.quote,quoteAge=q?Math.max(0,now-q.received)/1000+q.server_time-q.quote_time:Infinity;
+ const freshQuote=live.status==='LIVE'&&q&&now-q.received<=10000&&quoteAge<=30;
+ const liveQuote=atLatest&&showLive&&freshQuote?q:null;
+ const lastClosed=history.at(-1),step=frames[tf];
+ const currentBucket=Math.floor((q?q.server_time+Math.max(0,now-q.received)/1000:now/1000)/step)*step;
+ const forming=liveQuote&&live.candle?.time===currentBucket&&live.candle.time===lastClosed.time+step?live.candle:null;
  const reference=history.at(-1).close,prices=atLatest&&rows.length===5?rows.map(r=>r.decision.v9_price):[];
  const visibleOverlays=atLatest?overlays:[];
  const levels=atLatest&&setup?.action?[['Entry low',setup.entry_low,'#76a5ef'],['Entry high',setup.entry_high,'#76a5ef'],['Stop',setup.stop,'#f05268'],['Target',setup.target,'#20c997']]:[];
@@ -154,7 +190,7 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
  const oscillators=tech.rsi||tech.macd?oscillatorSeries(valid.slice(0,end),frames[tf]).slice(start,end):[];
  const emaLines=TECH.slice(1).map(([key,label,color])=>({key,label,color,values:techRows.map(v=>v[key]??null)}));
  const manualLevels=plannerOpen? [['Manual entry',plan.entry,'#60a5fa'],['Manual stop',plan.stop,'#fb7185'],['Manual target',plan.target,'#34d399']].filter(v=>v[1].trim()!==''&&Number.isFinite(Number(v[1]))&&Number(v[1])>0).map(([label,p,color])=>[label,Number(p),color]):[];
- const all=[...manualLevels.map(v=>v[1]),...emaLines.filter(v=>tech[v.key]).flatMap(v=>v.values),...(tech.sr?structure.map(v=>v[1]):[]),...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
+ const all=[...(liveQuote?[liveQuote.bid,liveQuote.ask]:[]),...(forming?[forming.low,forming.high]:[]),...manualLevels.map(v=>v[1]),...emaLines.filter(v=>tech[v.key]).flatMap(v=>v.values),...(tech.sr?structure.map(v=>v[1]):[]),...history.flatMap(b=>[b.low,b.high]),...prices,...visibleOverlays.flatMap(v=>v.prices),...levels.map(v=>v[1])].filter(Number.isFinite);
  const min=Math.min(...all),max=Math.max(...all),pad=Math.max((max-min)*.08,.01),lo=min-pad,hi=max+pad;
  const split=atLatest?754:900,dx=30,span=split-14,bodyWidth=Math.max(2,Math.min(12,span/Math.max(1,history.length)*.62));
  const y=p=>20+(hi-p)/(hi-lo)*240,x=i=>14+i*span/Math.max(1,history.length-1);
@@ -179,11 +215,15 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
   }
   copyTimer.current=setTimeout(()=>{if(attempt===copyAttempt.current)setCopyStatus('')},4000);
  }
- const hover=cursor&&cursor.x>=14&&cursor.x<=split?history[Math.max(0,Math.min(history.length-1,Math.round((cursor.x-14)/span*(history.length-1))))]:null;
+ const hover=cursor&&forming&&Math.abs(cursor.x-(split+dx))<=Math.max(8,bodyWidth)?{...forming,source:'Sampled Bid · provisional'}:cursor&&cursor.x>=14&&cursor.x<=split?history[Math.max(0,Math.min(history.length-1,Math.round((cursor.x-14)/span*(history.length-1))))]:null;
  const remaining=atLatest&&history.at(-1).source==='ea_utc'?((history.at(-1).time+2*frames[tf])*1000-now):null;
  const countdown=remaining!==null&&remaining>=0&&remaining<=frames[tf]*1000?Math.floor(remaining/60000)+':'+String(Math.floor(remaining/1000)%60).padStart(2,'0'):'Awaiting current data';
  return <><div className="dc-controls"><button onClick={()=>zoom(.8)} aria-label="Zoom in">− bars / Zoom in</button><button onClick={()=>zoom(1.25)} aria-label="Zoom out">+ bars / Zoom out</button><button disabled={start===0} onClick={()=>pan(-Math.max(1,Math.round(count/4)))}>← Earlier</button><button disabled={atLatest} onClick={()=>pan(Math.max(1,Math.round(count/4)))}>Later →</button><button onClick={()=>{setAnchor(null);setCount(48);setCursor(null)}}>Reset / Latest</button><small>{history.length} of {n} bars · {atLatest?'Latest':'Historical view'} · Next close: {countdown}</small></div>
  <div className="dc-controls">{[...TECH,['rsi','RSI 14','#a78bfa'],['macd','MACD','#38bdf8']].map(([key,label,color])=><label key={key} style={{color}}><input type="checkbox" checked={tech[key]} onChange={e=>toggleTech(key,e.target.checked)}/> {label}</label>)}</div>
+ <div className="dc-controls" aria-label="Live market display">
+  <label><input type="checkbox" checked={showLive} onChange={e=>toggleLive(e.target.checked)}/> Live Bid / Ask and sampled candle</label>
+  {showLive&&<><small style={{color:freshQuote?'#34d399':'#f59e0b'}}>{freshQuote?'MT5 quote · '+Math.floor(quoteAge)+'s old':live.status==='LIVE'?'Quote stale':words(live.status)}</small>{freshQuote&&<><button style={{color:'#34d399'}} onClick={()=>void copyExact(q.bid)}>Bid {fmt(q.bid)} · Copy</button><button style={{color:'#60a5fa'}} onClick={()=>void copyExact(q.ask)}>Ask {fmt(q.ask)} · Copy</button><small>Spread {fmt(q.ask-q.bid)} · {new Date(q.quote_time*1000).toLocaleTimeString()}</small></>}{atLatest&&!forming&&freshQuote&&<small>Awaiting matching forming-candle interval</small>}</>}
+ </div>
  <div className="dc-controls" aria-label="Technical indicator values">
  {tech.sr&&(structure.length?structure.map(([label,p,color])=><button key={label} style={{color}} onClick={()=>void copyExact(p)}>{label} {fmt(p)} · Copy</button>):<small>Support / resistance: need 21 consecutive verified bars</small>)}
  {emaLines.filter(v=>tech[v.key]).map(v=><small key={v.key} style={{color:v.color}}>{v.label}: {Number.isFinite(v.values.at(-1))?fmt(v.values.at(-1)):'Warming up / data gap'}</small>)}
@@ -208,7 +248,9 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
   {visibleOverlays.map(line=><g key={line.key}><polyline points={[reference,...line.prices].map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke={line.color} strokeWidth="2" strokeDasharray={line.key==='original'?'7 3':'3 3'}/>{line.prices.map((p,i)=><g key={i}><circle cx={split+(i+1)*dx} cy={y(p)} r="3" fill={line.color}/><title>{line.label} +{i+1} · {fmt(p)}</title></g>)}</g>)}
   {atLatest&&!prices.length&&visibleOverlays.length===0&&<g><text x="835" y="125" fontSize="11" fill="currentColor" textAnchor="middle">No forecast displayed</text><text x="835" y="142" fontSize="9" fill="#8996a9" textAnchor="middle">{missing}</text></g>}
   {!prices.length&&visibleOverlays.length>0&&[1,2,3,4,5].map(i=><text key={i} x={split+i*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i}</text>)}
-  <text x="14" y="286" fill="currentColor" fontSize="12">Closed {tf} candles</text>
+  {forming&&<g pointerEvents="none"><line x1={split+dx} x2={split+dx} y1={y(forming.high)} y2={y(forming.low)} stroke="#f8fafc" strokeWidth="1.5"/><rect x={split+dx-7} y={Math.min(y(forming.open),y(forming.close))} width="14" height={Math.max(2,Math.abs(y(forming.open)-y(forming.close)))} stroke={forming.close>=forming.open?'#34d399':'#fb7185'} strokeWidth="1.7" fill="#111827" fillOpacity=".75" strokeDasharray="3 2"/><title>Provisional sampled Bid candle · first sample {new Date(forming.firstQuote*1000).toLocaleTimeString()} · O {fmt(forming.open)} H {fmt(forming.high)} L {fmt(forming.low)} C {fmt(forming.close)}</title></g>}
+  {liveQuote&&<g pointerEvents="none"><line x1="14" x2="915" y1={y(liveQuote.ask)} y2={y(liveQuote.ask)} stroke="#60a5fa" opacity=".8" strokeDasharray="2 4"/><line x1="14" x2="915" y1={y(liveQuote.bid)} y2={y(liveQuote.bid)} stroke="#34d399" strokeWidth="1.4" strokeDasharray="5 3"/><rect x="918" y={y(liveQuote.bid)-10} width="81" height="20" rx="3" fill="#065f46"/><text x="922" y={y(liveQuote.bid)+4} fontSize="11" fill="#fff">{fmt(liveQuote.bid)}</text></g>}
+  {Array.from(new Set(Array.from({length:Math.min(5,history.length)},(_,i)=>Math.round(i*(history.length-1)/Math.max(1,Math.min(5,history.length)-1))))).map(i=><g key={history[i].time}><line x1={x(i)} x2={x(i)} y1="264" y2="270" stroke="currentColor" opacity=".45"/><text x={x(i)} y="283" textAnchor={i===0?'start':i===history.length-1?'end':'middle'} fontSize="10" fill="currentColor">{new Date(history[i].time*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</text></g>)}
   {cursor&&cursor.x>=14&&cursor.x<=915&&cursor.y>=20&&cursor.y<=260&&<g pointerEvents="none"><line x1={cursor.x} x2={cursor.x} y1="8" y2="268" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><line x1="10" x2="915" y1={cursor.y} y2={cursor.y} stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><rect x="918" y={cursor.y-10} width="80" height="20" rx="3" fill="#354154"/><text x="922" y={cursor.y+4} fill="#fff" fontSize="12">{fmt(priceAt(cursor))}</text></g>}
  </svg>{tech.rsi&&<OscillatorPanel kind="rsi" values={oscillators} history={history} split={split} cursor={cursor}/>} {tech.macd&&<OscillatorPanel kind="macd" values={oscillators} history={history} split={split} cursor={cursor}/>}<div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div>
  {plannerOpen&&<section style={{border:'1px solid #354154',borderRadius:8,padding:12,margin:'12px 0'}}>
@@ -219,7 +261,7 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now,plan,setPlan}){
  <div className="dc-grid">{[['Net reward / risk',Number.isFinite(estimate.rr)?fmt(estimate.rr)+':1':'—'],['Risk per ounce',fmt(estimate.loss)],['Estimated volume (lots)',Number.isFinite(estimate.lots)?String(estimate.lots):'—'],['Exposure (oz)',fmt(estimate.exposure)],['Estimated stop loss (USD)',fmt(estimate.risk)],['Estimated target gain (USD)',fmt(estimate.profit)]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
  {estimate.issue&&<p role="status">{estimate.issue}</p>}
  <small>Enter the actual XAUUSD broker contract size, volume limits and increments from MT5. USD amounts are not cent-account units. Volume is rounded down within the supplied constraints. Estimated costs are per ounce for the complete trade. Actual loss can exceed the estimate due to gaps, slippage, swaps or changing costs. Margin and free equity are not checked. Manual prices are independent of AI forecasts; no order is submitted.</small>
- </section>}<div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div><small>Support/resistance = prior 20 completed highs/lows, excluding the selected final candle. EMA uses an SMA seed and resets on missing or unverified bars. RSI uses Wilder smoothing; MACD uses SMA-seeded EMAs. Indicators reset at missing or unverified bars. Values are calculated only through the visible window end; not trade signals.</small></>;
+ </section>}<div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values. Time labels use browser local time.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div><small>Live lines are sampled MT5 telemetry (3-second polling, subject to EA update cadence). Dashed-outline forming candle is sampled Bid OHLC since the first observed quote, not exact MT5 candle OHLC; missed ticks and earlier highs/lows are unknown. Live data is display-only, hidden when stale or panned, and never enters model or indicator inputs. Support/resistance = prior 20 completed highs/lows, excluding the selected final candle. EMA uses an SMA seed and resets on missing or unverified bars. RSI uses Wilder smoothing; MACD uses SMA-seeded EMAs. Indicators reset at missing or unverified bars. Values are calculated only through the visible window end; not trade signals.</small></>;
 }
 function ForwardPerformance({item,artifact,cohort,source,v9,v11}){
  const [horizon,setHorizon]=useState(5);
