@@ -150,7 +150,7 @@ function useLiveChart(tf){
  },[tf]);
  return state;
 }
-function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,compare,onCopy}){
+function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,compare,onCopy,targets=null}){
  const values=[reference,...projected.map(v=>v.close),...(compare?models.flatMap(m=>m.prices):[])].filter(Number.isFinite);
  const min=Math.min(...values),max=Math.max(...values),pad=Math.max((max-min)*padding,.05),lo=min-pad,hi=max+pad;
  const x=i=>75+i*155,y=v=>30+(hi-v)/(hi-lo)*170;
@@ -175,7 +175,7 @@ function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,c
  {projected.map((p,i)=>{const c=p.close>p.open?'#20c997':p.close<p.open?'#f05268':'#8996a9';return <g key={i} onMouseEnter={()=>setHover(i)} onMouseLeave={()=>setHover(null)}>
  <rect x={x(i+1)-25} y={Math.min(y(p.open),y(p.close))} width="50" height={Math.max(1,Math.abs(y(p.open)-y(p.close)))} fill={c} fillOpacity=".75" stroke={c} strokeWidth="1.7"/>
  <text x={x(i+1)} y={Math.max(13,Math.min(y(p.open),y(p.close))-8)} textAnchor="middle" fill={c} fontSize="13" fontWeight="bold">{fmt(p.close)}</text>
- <text x={x(i+1)} y="235" textAnchor="middle" fill="currentColor" fontSize="12">+{i+1} · {new Date((origin+(i+1)*step)*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}</text>
+ <text x={x(i+1)} y="235" textAnchor="middle" fill="currentColor" fontSize="12">+{i+1} · {new Date((targets?.[i]??(origin+(i+1)*step))*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}</text>
  <title>+{i+1} · Open {fmt(p.open)} · Close {fmt(p.close)} · Change {fmt(p.close-p.open)} USD/oz</title></g>})}
  {cursor&&<g pointerEvents="none">
  <line x1="20" x2="920" y1={cursor.y} y2={cursor.y} stroke="#cbd5e1" opacity=".85" strokeDasharray="4 4"/>
@@ -187,8 +187,38 @@ function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,c
  </svg>
  <small>Move the crosshair anywhere in the plot to read its price. Click to copy the crosshair price (not necessarily a predicted close).</small>
  {compare&&<div className="dc-controls">{models.map(m=><small key={m.key} style={{color:m.color}}>{m.label}</small>)}</div>}
- <div className="dc-grid">{projected.map((p,i)=><div className="metric" key={i} style={{borderColor:hover===i?'#60a5fa':undefined}}><small>+{i+1} · {step*(i+1)/60}m</small><strong style={{color:p.close>p.open?'#20c997':p.close<p.open?'#f05268':undefined}}>{fmt(p.close)}</strong><small>Open {fmt(p.open)} · Δ {fmt(p.close-p.open)}</small><button onClick={()=>void onCopy(p.close)}>Copy close</button></div>)}</div>
- <small>Magnified forecast range, not the historical chart scale. First projected open = last closed price; subsequent opens = preceding projected closes. No future high/low or wicks are inferred.</small>
+ <div className="dc-grid">{projected.map((p,i)=><div className="metric" key={i} style={{borderColor:hover===i?'#60a5fa':undefined}}><small>+{i+1} · {((targets?.[i]??(origin+(i+1)*step))-origin)/60}m</small><strong style={{color:p.close>p.open?'#20c997':p.close<p.open?'#f05268':undefined}}>{fmt(p.close)}</strong><small>Open {fmt(p.open)} · Δ {fmt(p.close-p.open)}</small><button onClick={()=>void onCopy(p.close)}>Copy close</button></div>)}</div>
+ <small>Magnified forecast range, not the historical chart scale. First projected open = reference price; subsequent opens = preceding projected closes. No future high/low or wicks are inferred.</small>
+ </section>;
+}
+function RollingForecast({tf,now,standard,standardOrigin,mode}){
+ const [item,setItem]=useState(null),[selected,setSelected]=useState('ROLLING_ADAPTIVE'),[compare,setCompare]=useState(false),[copy,setCopy]=useState('');
+ useEffect(()=>{let busy=false;const c=new AbortController();setItem(null);
+ async function poll(){if(busy)return;busy=true;try{
+ const r=await fetch('/api/rolling-forecast?timeframe='+tf,{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(6000)])});
+ if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(!c.signal.aborted)setItem({data});
+ }catch(e){if(!c.signal.aborted)setItem({error:e.message})}finally{busy=false}}
+ poll();const timer=setInterval(poll,5000);return()=>{c.abort();clearInterval(timer)};
+ },[tf]);
+ const data=item?.data,m=data?.monitor,rows=data?.latest??[],origin=Date.parse(rows[0]?.origin)/1000,ref=rows[0]?.reference,step=frames[tf],first=Math.floor(origin/step)*step+step;
+ const age=now-Date.parse(m?.checked_at);
+ const ready=data?.timeframe===tf&&m?.status==='RECORDED'&&Number.isFinite(age)&&age>=-5000&&age<=20000&&m.origin===origin&&origin*1000<=now&&now<(origin+60)*1000&&Number.isFinite(ref)&&ref>0&&rows.length===5&&rows.every((r,i)=>r.horizon===i+1&&Date.parse(r.origin)/1000===origin&&Date.parse(r.target)/1000===first+i*step&&r.reference===ref&&Date.parse(r.issued_at)>=origin*1000&&Date.parse(r.issued_at)<=now&&Date.parse(r.issued_at)<(origin+60)*1000&&['ROLLING_KALMAN','ROLLING_ADAPTIVE','LAST_PRICE'].every(k=>Number.isFinite(r.predictions?.[k])&&r.predictions[k]>0));
+ const models=ready?[{key:'ROLLING_KALMAN',label:'Rolling Kalman',color:'#e5b844'},{key:'ROLLING_ADAPTIVE',label:'Rolling adaptive Kalman',color:'#38bdf8'},{key:'LAST_PRICE',label:'Last price baseline',color:'#8996a9'}].map(v=>({...v,prices:rows.map(r=>r.predictions[v.key])})):[];
+ const model=models.find(v=>v.key===selected),projected=model?model.prices.map((close,i)=>({open:i?model.prices[i-1]:ref,close})):[];
+ const targets=ready?rows.map(r=>Date.parse(r.target)/1000):[];
+ const phase=ready?(origin%step)/60:null;
+ const state=item?.error?'API unavailable':ready?'Current minute forecast':m?.status==='RECORDED'?'Awaiting current minute':words(m?.status??'Loading');
+ async function copyPrice(v){try{await navigator.clipboard.writeText(v.toFixed(2));setCopy('Copied '+v.toFixed(2))}catch{setCopy('Copy manually: '+v.toFixed(2))}}
+ const comparable=mode==='compare'&&ready&&standardOrigin/1000===first-step;
+ return <section style={{border:'1px solid #354154',borderRadius:8,padding:14,margin:'12px 0'}}>
+ <div className="heading"><div><h3>V26 · Rolling forecast · {tf}</h3><small>New verified M1 close every minute · five aligned {tf} closing targets</small></div><strong>{state}</strong></div>
+ <div className="dc-controls"><label>Rolling model <select value={selected} onChange={e=>setSelected(e.target.value)}><option value="ROLLING_ADAPTIVE">Rolling adaptive Kalman</option><option value="ROLLING_KALMAN">Rolling Kalman</option><option value="LAST_PRICE">Last price baseline</option></select></label><label><input type="checkbox" checked={compare} onChange={e=>setCompare(e.target.checked)}/> Compare rolling models</label></div>
+ <div className="dc-grid"><Metric label="Verified M1 history" value={(m?.available??'—')+' / '+(m?.required??60)}/><Metric label="Last forecast origin" value={ready?stamp(rows[0].origin):'—'}/><Metric label="First target in" value={ready?((first-origin)/60)+' min from origin':'—'}/><Metric label="Recorded origins" value={data?.recorded_origins??'—'}/></div>
+ {model&&<ForecastZoom model={model} projected={projected} reference={ref} models={models} tf={tf} step={step} origin={origin} targets={targets} padding={.2} compare={compare} onCopy={copyPrice}/>}
+ <small role="status">{copy}</small>
+ {ready&&<div className="dc-table"><table><thead><tr><th>Target close (local)</th><th>Minutes from M1 origin</th><th>Rolling Kalman</th><th>Rolling adaptive</th>{mode==='compare'&&<><th>Standard Kalman</th><th>Standard Ridge</th></>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.horizon}><td>{stamp(r.target)}</td><td>{(targets[i]-origin)/60}</td><td>{fmt(r.predictions.ROLLING_KALMAN)}</td><td>{fmt(r.predictions.ROLLING_ADAPTIVE)}</td>{mode==='compare'&&<><td>{comparable?fmt(standard.find(v=>v.key==='original')?.prices[i]):'—'}</td><td>{comparable?fmt(standard.find(v=>v.key==='ridge')?.prices[i]):'—'}</td></>}</tr>)}</tbody></table></div>}
+ <h3>Forward accuracy · {phase===null?'all phases':'minute phase '+phase}</h3><div className="dc-table"><table><thead><tr><th>Aligned horizon</th><th>Completed</th><th>Directional accuracy</th><th>MAE bps</th><th>Last price MAE bps</th></tr></thead><tbody>{(data?.stats??[]).map(v=>{const metrics=phase===null?v.models:v.phases?.find(z=>z.minute_phase===phase)?.models;const q=metrics?.[selected];return <tr key={v.horizon}><td>{v.horizon}</td><td>{q?.n??0}</td><td>{pct(q?.direction_accuracy)}</td><td>{fmt(q?.mae_bps)}</td><td>{fmt(metrics?.LAST_PRICE?.mae_bps)}</td></tr>})}</tbody></table></div>
+ <small>Experimental fixed damped M1 Kalman slope; not an intrabar version of Ridge, DQN or V9. First target may be less than one full timeframe away. Candle bodies are illustrative close-to-close projections from the M1 reference, not predicted OHLC. Accuracy is descriptive; overlapping outcomes are not independent. Existing standard decisions remain unchanged.</small>
  </section>;
 }
 function useChartPositions(){
@@ -479,6 +509,9 @@ export default function DecisionCenter({onNavigate}){
  const [manualPlan,setManualPlan]=useState({side:'BUY',...emptyPrices,budget:'',contract:'',step:'',minLot:'',maxLot:'',cost:''});
  const [chartFrame,setChartFrame]=useState(()=>{try{const tf=localStorage.getItem('decision-center-chart-frame');return Object.hasOwn(frames,tf)?tf:'M15'}catch{return 'M15'}});
  const {snapshot:s,clock:now,refresh}=useSnapshot(chartFrame),[cohort,setCohort]=useState('CORE');
+ const [forecastMode,setForecastMode]=useState(()=>{try{const v=localStorage.getItem('decision-center-forecast-mode-v26');return ['standard','rolling','compare'].includes(v)?v:'standard'}catch{return 'standard'}});
+ function changeForecastMode(v){setForecastMode(v);try{localStorage.setItem('decision-center-forecast-mode-v26',v)}catch{}}
+ const rollingFrame=['M5','M15'].includes(chartFrame),mode=rollingFrame?forecastMode:'standard';
  function selectFrame(tf){setChartFrame(tf);try{localStorage.setItem('decision-center-chart-frame',tf)}catch{}}
 
  const [visibility,setVisibility]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('decision-center-models-v1')||'{}');return {original:v.original!==false,ridge:v.ridge!==false,v9:v.v9!==false}}catch{return {original:true,ridge:true,v9:true}}});
@@ -524,7 +557,9 @@ export default function DecisionCenter({onNavigate}){
   <section ref={chartPanel} className="panel dc-chart-panel" style={fullscreen?{overflow:'auto',height:'100%',width:'100%',background:'#111827',padding:20,boxSizing:'border-box'}:undefined}><div className="heading"><h2>Price outlook · {chartFrame}</h2><button onClick={toggleFullscreen} aria-pressed={fullscreen}>{fullscreen?'Exit fullscreen (Esc)':'Fullscreen chart'}</button></div>{fullError&&<small role="status">{fullError}</small>}<div className="tabs" aria-label="Chart timeframe">{Object.keys(frames).map(tf=><button key={tf} className={tf===chartFrame?"active":""} aria-pressed={tf===chartFrame} onClick={()=>selectFrame(tf)}>{tf}</button>)}</div><small>Decision engine remains M15. Other timeframes are independent research views.</small>
    <div className="dc-controls">{[['original','Original Kalman','#e5b844'],['ridge','Ridge','#20c997'],['v9','V9 / V11','#38bdf8']].map(([key,label,color])=><label key={key} style={{color}}><input type="checkbox" checked={visibility[key]} disabled={key==='v9'&&chartFrame!=='M15'} onChange={e=>toggle(key,e.target.checked)}/> {label}</label>)}</div>
    <div className="dc-grid"><Metric label="Original Kalman" value={originalStatus} detail="Independent calculated estimate"/><Metric label="Ridge" value={ridgeStatus} detail="Independent recorded shadow forecast"/><Metric label="V9 / V11" value={chartFrame!=='M15'?'M15 only':currentFive?'Current matched forecast':'Awaiting matched forecast'} detail="Forward learning pipeline"/></div>
-   <Outlook key={chartFrame} shadow={shadow} source={s.source?.data} v9Source={s.v9?.data} onNewData={refresh} plan={manualPlan} setPlan={setManualPlan} tf={chartFrame} now={now} bars={chartBars} rows={chartFrame==='M15'&&currentFive&&visibility.v9?five:[]} setup={chartFrame==='M15'&&accepted?plan:null} overlays={overlays} missing={visibility.original||visibility.ridge||(chartFrame==='M15'&&visibility.v9)?'Waiting for selected models':'All models hidden'}/>
+   {rollingFrame&&<div className="dc-controls"><label>Forecast mode <select value={forecastMode} onChange={e=>changeForecastMode(e.target.value)}><option value="standard">Standard · timeframe close</option><option value="rolling">Rolling · every minute</option><option value="compare">Compare both</option></select></label></div>}
+   <Outlook key={chartFrame} shadow={shadow} source={s.source?.data} v9Source={s.v9?.data} onNewData={refresh} plan={manualPlan} setPlan={setManualPlan} tf={chartFrame} now={now} bars={chartBars} rows={mode!=='rolling'&&chartFrame==='M15'&&currentFive&&visibility.v9?five:[]} setup={chartFrame==='M15'&&accepted?plan:null} overlays={mode==='rolling'?[]:overlays} missing={mode==='rolling'?'See minute forecast below':visibility.original||visibility.ridge||(chartFrame==='M15'&&visibility.v9)?'Waiting for selected models':'All models hidden'}/>
+   {rollingFrame&&mode!=='standard'&&<RollingForecast tf={chartFrame} now={now} standard={overlays} standardOrigin={chartOrigin} mode={mode}/>}
    <small>Amber = calculated Kalman · green dashed = recorded Ridge · cyan = V9. Projected candle bodies use the prior projected close as their open (first uses last closed price). Green/red indicates projected price movement, not a trade signal. No predicted highs/lows or wicks. The first forecast body sits beside the live forming candle because both refer to the same interval. Independent overlays do not bypass the V11/V12 decision gates. Stop and target lines are hypothetical.</small>
    <div className="dc-table"><table><thead><tr>{['Horizon','Original Kalman','Recorded Ridge','V9 close','V10 direction','V11 classification','Alignment','Reason'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{[1,2,3,4,5].map((h,i)=>{const v=chartFrame==='M15'&&currentFive?five[i].decision:null;return <tr key={h}><td>+{h*frames[chartFrame]/60}m</td><td>{fmt(original[i])}</td><td>{fmt(ridge[i])}</td><td>{fmt(v?.v9_price)}</td><td>{action(v?.v10_direction)}</td><td>{action(v?.action)}</td><td>{v?v.alignment+'/5':'—'}</td><td>{v?.reasons?.map(words).join(' · ')??(chartFrame==='M15'?'Awaiting matched forecast':'V9 / V11 M15 only')}</td></tr>})}</tbody></table></div>
   </section>
