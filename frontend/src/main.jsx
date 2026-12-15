@@ -8,6 +8,7 @@ import SignalDisclosure from './SignalDisclosure.jsx';
 import { EntryChecklist } from './EntryChecklist';
 import Intelligence from './Intelligence';
 import Decision from './Decision';
+import DecisionCenter from './DecisionCenter.jsx';
 import DataHealth from './DataHealth';
 import ForexPredictor from './ForexPredictor';
 import { SetupHistory, useManualSetup } from './ManualSetup';
@@ -75,7 +76,7 @@ function Chart({bars, setupData, timeframe}) {
   {!!markers.size && <small>Chart markers · B Breakout · R Retest · E Entry confirmed</small>}
  </>;
 }
-const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','Kalman Filter':'/kalman-filter','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Data Health':'/data-health','Forex Predictor':'/forex-predictor','Trade Setup History':'/trade-setup-history'});
+const routes = Object.freeze({'Dashboard':'/dashboard','Markets':'/markets','Terminal':'/terminal','AI Signals':'/ai-signals','Kalman Filter':'/kalman-filter','AI Intelligence':'/ai-intelligence','Trade Decision':'/trade-decision','Decision Center':'/decision-center','Data Health':'/data-health','Forex Predictor':'/forex-predictor','Trade Setup History':'/trade-setup-history'});
 const pageFromPath = () => Object.keys(routes).find(name => routes[name] === window.location.pathname.replace(/[/]+$/, '')) || 'Dashboard';
 function usePageRoute() {
  const [page, updatePage] = useState(pageFromPath);
@@ -1896,7 +1897,7 @@ function App(){
  async function load(){try{const r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();const d=await r.json();setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}catch{setStatus('API unavailable');setBars([]);}}
  useEffect(()=>{let active=true;async function poll(){try{let r=await fetch('/api/market?symbol=XAUUSD_l&timeframe='+tf+'&limit=180&kalman=1');if(!r.ok)throw Error();let d=await r.json();if(active){setBars(d.bars);setStatus(d.bars.length?'Stored closed bars':'No candles');}}catch{if(active){setStatus('API unavailable');setBars([])}}}setBars([]);poll();let timer=setInterval(poll,15000);return()=>{active=false;clearInterval(timer)}},[tf]);
  const last=bars.at(-1),prev=bars.at(-2),change=last&&prev?(last.close/prev.close-1)*100:NaN;
- const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['Kalman Filter',Activity],['AI Intelligence',Activity],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
+ const nav=[['Dashboard',LayoutDashboard],['Markets',Globe],['Terminal',ChartCandlestick],['AI Signals',BrainCircuit],['Kalman Filter',Activity],['AI Intelligence',Activity],['Decision Center',ShieldCheck],['Trade Decision',ShieldCheck],['Trade Setup History',Database],['Data Health',Database],['Forex Predictor',BrainCircuit]];
  const chart=<section className="panel"><div className="heading"><div><h2>XAUUSD <small>Gold / US Dollar</small></h2><strong className="price">{fmt(last?.close)}</strong> <span className={change>=0?'green':'red'}>{fmt(change)}%</span></div><div className="tabs">{['M1','M5','M15','H1','H4'].map(t=><button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div></div><label>Chart setup <select value={chartProvider} onChange={event => setChartProvider(event.target.value)}>
  {PROVIDERS.map(provider => <option key={provider} value={provider}>{LABELS[provider]}</option>)}
  </select></label><Chart bars={bars} setupData={monitors[chartProvider].data} timeframe={tf}/><small>{last?'Last closed bar: '+new Date(last.time*1000).toISOString():'No market data'} · UTC</small></section>;
@@ -1905,6 +1906,7 @@ function App(){
  {page==='Dashboard'&&<><div className="cards">{[['Account balance','—','Not connected'],['Equity','—','Not connected'],['Gold last close',fmt(last?.close),tf+' stored candle'],['AI signals','0','No validated model']].map(([a,b,c])=><section className="panel metric" key={a}><small>{a}</small><strong>{b}</strong><small>{c}</small></section>)}</div><div>{chart}</div><Sentiment monitors={monitors}/>{table}</>}
  {page==='AI Intelligence'&&<Intelligence/>}
  {page==='Trade Decision'&&<Decision/>}
+ {page==='Decision Center'&&<DecisionCenter onNavigate={setPage}/>}
  {page==='Trade Setup History'&&<SetupHistory/>}
  {page==='Data Health'&&<DataHealth/>}
  {page==='Forex Predictor'&&<ForexPredictor/>}
