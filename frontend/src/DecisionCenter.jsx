@@ -43,7 +43,9 @@ function matches(r,origin,ref,h,now,step=900000){
 function Metric({label,value,detail}){return <div className="metric"><small>{label}</small><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>}
 function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const [count,setCount]=useState(48),[anchor,setAnchor]=useState(null),[cursor,setCursor]=useState(null);
- const drag=useRef(null),svgRef=useRef(null);
+ const drag=useRef(null),svgRef=useRef(null),copyTimer=useRef(null),copyAttempt=useRef(0);
+ const [copyStatus,setCopyStatus]=useState('');
+ useEffect(()=>()=>{clearTimeout(copyTimer.current);copyAttempt.current++},[]);
  const valid=bars.filter(b=>[b.time,b.open,b.high,b.low,b.close].every(Number.isFinite)&&b.low>0&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close));
  const n=valid.length,end=anchor===null?n:Math.max(Math.min(n,count),valid.filter(b=>b.time<=anchor).length),start=Math.max(0,end-count),history=valid.slice(start,end);
  const atLatest=anchor===null||end===n;
@@ -61,15 +63,32 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
  const min=Math.min(...all),max=Math.max(...all),pad=Math.max((max-min)*.08,.01),lo=min-pad,hi=max+pad;
  const split=atLatest?754:900,dx=30,span=split-14,bodyWidth=Math.max(2,Math.min(12,span/Math.max(1,history.length)*.62));
  const y=p=>20+(hi-p)/(hi-lo)*240,x=i=>14+i*span/Math.max(1,history.length-1);
+ const priceAt=p=>hi-(p.y-20)/240*(hi-lo);
+ const inPlot=p=>!!p&&p.x>=14&&p.x<=(atLatest?915:split)&&p.y>=20&&p.y<=260;
+ async function copyPrice(p){
+  if(!inPlot(p))return;
+  const price=priceAt(p).toFixed(2),attempt=++copyAttempt.current;
+  clearTimeout(copyTimer.current);setCopyStatus('');
+  try{
+   if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
+   await navigator.clipboard.writeText(price);
+   if(attempt!==copyAttempt.current)return;
+   setCopyStatus('Copied price: '+price);
+  }catch{
+   if(attempt!==copyAttempt.current)return;
+   setCopyStatus('Clipboard unavailable. Price: '+price+' — copy manually.');
+  }
+  copyTimer.current=setTimeout(()=>{if(attempt===copyAttempt.current)setCopyStatus('')},4000);
+ }
  const hover=cursor&&cursor.x>=14&&cursor.x<=split?history[Math.max(0,Math.min(history.length-1,Math.round((cursor.x-14)/span*(history.length-1))))]:null;
  const remaining=atLatest&&history.at(-1).source==='ea_utc'?((history.at(-1).time+2*frames[tf])*1000-now):null;
  const countdown=remaining!==null&&remaining>=0&&remaining<=frames[tf]*1000?Math.floor(remaining/60000)+':'+String(Math.floor(remaining/1000)%60).padStart(2,'0'):'Awaiting current data';
  return <><div className="dc-controls"><button onClick={()=>zoom(.8)} aria-label="Zoom in">− bars / Zoom in</button><button onClick={()=>zoom(1.25)} aria-label="Zoom out">+ bars / Zoom out</button><button disabled={start===0} onClick={()=>pan(-Math.max(1,Math.round(count/4)))}>← Earlier</button><button disabled={atLatest} onClick={()=>pan(Math.max(1,Math.round(count/4)))}>Later →</button><button onClick={()=>{setAnchor(null);setCount(48);setCursor(null)}}>Reset / Latest</button><small>{history.length} of {n} bars · {atLatest?'Latest':'Historical view'} · Next close: {countdown}</small></div>
- <small>Scroll to zoom · Shift-scroll or drag to pan · Move pointer for crosshair</small>
+ <small>Scroll to zoom · Shift-scroll or drag to pan · Click chart to copy crosshair price</small>
  <svg ref={svgRef} viewBox="0 0 1000 300" width="100%" role="img" aria-label={tf+" candles and experimental forecast overlays"} style={{touchAction:'pan-y',cursor:'crosshair'}}
- onPointerDown={e=>{if(e.button!==0)return;const p=point(e);if(!p)return;drag.current={x:p.x,end,count};e.currentTarget.setPointerCapture(e.pointerId)}}
- onPointerMove={e=>{const p=point(e);if(!p)return;if(drag.current){const d=drag.current,next=Math.max(Math.min(n,d.count),Math.min(n,d.end+Math.round((d.x-p.x)/(span/Math.max(1,history.length-1)))));setAnchor(next>=n?null:valid[next-1]?.time??null);setCursor(null)}else setCursor(p)}}
- onPointerUp={()=>{drag.current=null}} onPointerCancel={()=>{drag.current=null;setCursor(null)}} onPointerLeave={()=>{if(!drag.current)setCursor(null)}}>
+ onPointerDown={e=>{if(e.button!==0||!e.isPrimary)return;const p=point(e);if(!inPlot(p))return;drag.current={x:p.x,end,count,clientX:e.clientX,clientY:e.clientY,id:e.pointerId,moved:false,pixelsPerBar:span/Math.max(1,history.length-1)};e.currentTarget.setPointerCapture(e.pointerId)}}
+ onPointerMove={e=>{const p=point(e);if(!p)return;if(drag.current){const d=drag.current;if(d.id!==e.pointerId)return;if(Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)>5)d.moved=true;if(!d.moved){setCursor(p);return}const next=Math.max(Math.min(n,d.count),Math.min(n,d.end+Math.round((d.x-p.x)/d.pixelsPerBar)));setAnchor(next>=n?null:valid[next-1]?.time??null);setCursor(null)}else setCursor(p)}}
+ onPointerUp={e=>{const d=drag.current;if(!d||d.id!==e.pointerId)return;drag.current=null;const p=point(e);if(!d.moved&&Math.hypot(e.clientX-d.clientX,e.clientY-d.clientY)<=5&&inPlot(p)){setCursor(p);void copyPrice(p)}}} onPointerCancel={()=>{drag.current=null;setCursor(null)}} onLostPointerCapture={()=>{drag.current=null}} onPointerLeave={()=>{if(!drag.current)setCursor(null)}}>
   {[0,1,2,3,4].map(i=>{const p=hi-(hi-lo)*i/4;return <g key={i}><line x1="10" x2="915" y1={y(p)} y2={y(p)} stroke="#8996a9" opacity=".23"/><text x="920" y={y(p)+4} fontSize="12" fill="currentColor">{fmt(p)}</text></g>})}
   {history.map((b,i)=>{const c=b.close>=b.open?'#20c997':'#f05268';return <g key={b.time}><line x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} stroke={c}/><rect x={x(i)-bodyWidth/2} y={Math.min(y(b.open),y(b.close))} width={bodyWidth} height={Math.max(1,Math.abs(y(b.open)-y(b.close)))} fill={c}/></g>})}
   <line x1={split} x2={split} y1="8" y2="268" stroke="currentColor" opacity=".5" strokeDasharray="4 4"/>
@@ -79,8 +98,8 @@ function Outlook({bars,rows,setup,overlays,missing,tf,now}){
   {atLatest&&!prices.length&&visibleOverlays.length===0&&<g><text x="835" y="125" fontSize="11" fill="currentColor" textAnchor="middle">No forecast displayed</text><text x="835" y="142" fontSize="9" fill="#8996a9" textAnchor="middle">{missing}</text></g>}
   {!prices.length&&visibleOverlays.length>0&&[1,2,3,4,5].map(i=><text key={i} x={split+i*dx} y="286" textAnchor="middle" fill="currentColor" fontSize="11">+{i}</text>)}
   <text x="14" y="286" fill="currentColor" fontSize="12">Closed {tf} candles</text>
-  {cursor&&cursor.x>=14&&cursor.x<=915&&cursor.y>=20&&cursor.y<=260&&<g pointerEvents="none"><line x1={cursor.x} x2={cursor.x} y1="8" y2="268" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><line x1="10" x2="915" y1={cursor.y} y2={cursor.y} stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><rect x="918" y={cursor.y-10} width="80" height="20" rx="3" fill="#354154"/><text x="922" y={cursor.y+4} fill="#fff" fontSize="12">{fmt(hi-(cursor.y-20)/240*(hi-lo))}</text></g>}
- </svg><div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div></>;
+  {cursor&&cursor.x>=14&&cursor.x<=915&&cursor.y>=20&&cursor.y<=260&&<g pointerEvents="none"><line x1={cursor.x} x2={cursor.x} y1="8" y2="268" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><line x1="10" x2="915" y1={cursor.y} y2={cursor.y} stroke="currentColor" opacity=".65" strokeDasharray="3 3"/><rect x="918" y={cursor.y-10} width="80" height="20" rx="3" fill="#354154"/><text x="922" y={cursor.y+4} fill="#fff" fontSize="12">{fmt(priceAt(cursor))}</text></g>}
+ </svg><div role="status" aria-live="polite" style={{minHeight:22,fontSize:13}}>{copyStatus}</div><div style={{minHeight:24}}>{hover?<small>{new Date(hover.time*1000).toLocaleString()} · O {fmt(hover.open)} · H {fmt(hover.high)} · L {fmt(hover.low)} · C {fmt(hover.close)} · {hover.source}</small>:<small>{atLatest?'Hover over a candle for OHLC values.':'Historical view: current forecast overlays and setup levels hidden.'}</small>}</div></>;
 }
 export default function DecisionCenter({onNavigate}){
  const [chartFrame,setChartFrame]=useState(()=>{try{const tf=localStorage.getItem('decision-center-chart-frame');return Object.hasOwn(frames,tf)?tf:'M15'}catch{return 'M15'}});
