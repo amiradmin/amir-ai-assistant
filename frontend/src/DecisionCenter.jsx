@@ -1,6 +1,7 @@
 import React,{useEffect,useState,useRef} from 'react';
 import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 import {replayStrategies} from './strategyBacktest.js';
+import TradingJournal from './TradingJournal.jsx';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
 const endpoints={strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
@@ -368,6 +369,7 @@ export default function DecisionCenter({onNavigate}){
   <StrategyBacktest/>
   <StrategyForward item={s.strategyForward} now={now}/>
   <StrategyAdaptive item={s.strategyAdaptive} now={now}/>
+  <TradingJournal manualPlan={manualPlan} chartFrame={chartFrame}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
