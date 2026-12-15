@@ -326,8 +326,23 @@ function KalmanAdaptiveResearch({timeframe}){
  </details>;
 }
 
+function RegimePagination({total,page,size,onPage,onSize}){
+ const pages=Math.max(1,Math.ceil(total/size)),current=Math.min(page,pages-1);
+ return <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap',margin:'10px 0'}} aria-label="Market regime table pagination">
+  <small>{total?current*size+1:0}–{Math.min((current+1)*size,total)} of {total} regimes</small>
+  <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+   <label>Rows per page <select value={size} onChange={e=>{onSize(Number(e.target.value));onPage(0)}}>{[3,5,10].map(v=><option key={v} value={v}>{v}</option>)}</select></label>
+   <button type="button" disabled={current===0} onClick={()=>onPage(current-1)} aria-label="Previous regime page">Previous</button>
+   <small aria-live="polite">Page {current+1} of {pages}</small>
+   <button type="button" disabled={current>=pages-1} onClick={()=>onPage(current+1)} aria-label="Next regime page">Next</button>
+  </div>
+ </div>;
+}
+
 function KalmanRegimeMonitor({timeframe}){
  const [current,setCurrent]=useState(null),[research,setResearch]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[researchError,setResearchError]=useState(''),[horizon,setHorizon]=useState(5);
+ const [page,setPage]=useState(0),[pageSize,setPageSize]=useState(3);
+ useEffect(()=>setPage(0),[timeframe,horizon]);
  const controller=React.useRef(null);
  useEffect(()=>{
   let active=true,pending=false;const c=new AbortController();
@@ -345,7 +360,7 @@ function KalmanRegimeMonitor({timeframe}){
  },[timeframe]);
  async function run(){
   controller.current?.abort();const c=new AbortController();controller.current=c;
-  setBusy(true);setResearch(null);setResearchError('');
+  setPage(0);setBusy(true);setResearch(null);setResearchError('');
   try{
    const response=await fetch('/api/kalman-regime/research?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:c.signal});
    if(!response.ok)throw Error('Regime research unavailable');
@@ -367,8 +382,9 @@ function KalmanRegimeMonitor({timeframe}){
    {researchError&&<p role="alert">{researchError}</p>}
    {research&&<><p>{label(research.status)} · {research.samples} paired windows · {research.test_n??0} holdout samples</p>
     {research.groups&&<><label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
-     <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Samples','Fixed MAE','Ridge MAE','Baseline MAE','Fixed direction','Ridge direction','Sample status'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{research.groups.map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.n}</td><td>{fmt(v?.fixed.mae)}</td><td>{fmt(v?.ridge.mae)}</td><td>{fmt(v?.baseline_mae)}</td><td>{v?fmt(v.fixed.accuracy)+'%':'—'}</td><td>{v?fmt(v.ridge.accuracy)+'%':'—'}</td><td>{g.sufficient?'Research sample':'Small sample'}</td></tr>})}</tbody></table></div>
-     <small>Minimum 30 samples per regime for descriptive comparison, not proof of a trading edge. No automatic model selection.</small></>}
+     <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Samples','Fixed MAE','Ridge MAE','Baseline MAE','Fixed direction','Ridge direction','Sample status'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{research.groups.slice(Math.min(page,Math.max(0,Math.ceil(research.groups.length/pageSize)-1))*pageSize,(Math.min(page,Math.max(0,Math.ceil(research.groups.length/pageSize)-1))+1)*pageSize).map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.n}</td><td>{fmt(v?.fixed.mae)}</td><td>{fmt(v?.ridge.mae)}</td><td>{fmt(v?.baseline_mae)}</td><td>{v?fmt(v.fixed.accuracy)+'%':'—'}</td><td>{v?fmt(v.ridge.accuracy)+'%':'—'}</td><td>{g.sufficient?'Research sample':'Small sample'}</td></tr>})}</tbody></table></div>
+     <RegimePagination total={research.groups.length} page={page} size={pageSize} onPage={setPage} onSize={setPageSize}/>
+    <small>Minimum 30 samples per regime for descriptive comparison, not proof of a trading edge. No automatic model selection.</small></>}
    </>}
   </details>
  </section>;
@@ -376,11 +392,13 @@ function KalmanRegimeMonitor({timeframe}){
 
 function KalmanRegimeSpecialists({timeframe}){
  const [result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[horizon,setHorizon]=useState(5);
+ const [page,setPage]=useState(0),[pageSize,setPageSize]=useState(3);
+ useEffect(()=>setPage(0),[timeframe,horizon]);
  const controller=React.useRef(null);
  useEffect(()=>()=>controller.current?.abort(),[]);
  async function run(){
   controller.current?.abort();const c=new AbortController();controller.current=c;
-  setBusy(true);setError('');setResult(null);
+  setPage(0);setBusy(true);setError('');setResult(null);
   try{
    const response=await fetch('/api/kalman-regime/specialists?timeframe='+encodeURIComponent(timeframe),{cache:'no-store',signal:c.signal});
    if(!response.ok)throw Error('Specialist research API returned '+response.status);
@@ -401,7 +419,8 @@ function KalmanRegimeSpecialists({timeframe}){
     <h3>Final holdout · selected policy versus global Ridge and baseline</h3>
     <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Policy MAE','Global MAE','Baseline MAE','Policy direction','Global direction','Samples'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.aggregate.map(v=><tr key={v.horizon}><td>+{v.horizon}</td><td>{metric(v.policy_mae)}</td><td>{metric(v.global_mae)}</td><td>{metric(v.baseline_mae)}</td><td>{pct(v.policy_accuracy)}</td><td>{pct(v.global_accuracy)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
     <label>Regime comparison horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h}</option>)}</select></label>
-    <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Train','Validation','Test','Specialist alpha','Validation choice','Specialist MAE','Global MAE','Baseline MAE','Policy MAE','Test readiness'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.groups.map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.train_n}</td><td>{g.validation_n}</td><td>{g.test_n}</td><td>{g.specialist_alpha??'—'}</td><td>{label(g.selected[horizon-1])}</td><td>{metric(v?.specialist?.mae)}</td><td>{metric(v?.global?.mae)}</td><td>{metric(v?.baseline_mae)}</td><td>{metric(v?.policy?.mae)}</td><td>{g.sufficient_test?'Descriptive':'Small sample'}</td></tr>})}</tbody></table></div>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Regime','Train','Validation','Test','Specialist alpha','Validation choice','Specialist MAE','Global MAE','Baseline MAE','Policy MAE','Test readiness'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{result.groups.slice(Math.min(page,Math.max(0,Math.ceil(result.groups.length/pageSize)-1))*pageSize,(Math.min(page,Math.max(0,Math.ceil(result.groups.length/pageSize)-1))+1)*pageSize).map(g=>{const v=g.stats[horizon-1];return <tr key={g.regime}><td>{label(g.regime)}</td><td>{g.train_n}</td><td>{g.validation_n}</td><td>{g.test_n}</td><td>{g.specialist_alpha??'—'}</td><td>{label(g.selected[horizon-1])}</td><td>{metric(v?.specialist?.mae)}</td><td>{metric(v?.global?.mae)}</td><td>{metric(v?.baseline_mae)}</td><td>{metric(v?.policy?.mae)}</td><td>{g.sufficient_test?'Descriptive':'Small sample'}</td></tr>})}</tbody></table></div>
+    <RegimePagination total={result.groups.length} page={page} size={pageSize} onPage={setPage} onSize={setPageSize}/>
     <small>Specialists require {result.minimum_train} training and {result.minimum_validation} validation windows. Model choice requires a validation improvement of at least 1% over baseline. Baseline is unchanged price, not a directional signal. Test windows overlap; no live promotion or trading action.</small>
    </>}
   </>}
