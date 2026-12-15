@@ -1144,6 +1144,49 @@ function KalmanOnlineV10(){
  </details>;
 }
 
+function useKalmanV11(timeframe,enabled){
+ const [data,setData]=useState(null),[error,setError]=useState('');
+ useEffect(()=>{
+  setData(null);setError('');if(timeframe!=='M15'||!enabled)return;
+  const c=new AbortController();let pending=false;
+  async function poll(){if(pending||c.signal.aborted)return;pending=true;
+   try{const response=await fetch('/api/kalman-online/v11?timeframe=M15',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('V11 API returned '+response.status);
+    const v=await response.json();if(!c.signal.aborted){setData(v);setError('')}
+   }catch(e){if(!c.signal.aborted){setData(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{c.abort();clearInterval(timer)};
+ },[timeframe,enabled]);
+ return {data,error};
+}
+
+function KalmanOnlineV11({data,error,currentReady,show,setShow,open,setOpen}){
+ const [horizon,setHorizon]=useState(5),[cohort,setCohort]=useState('CORE'),[post,setPost]=useState(true);
+ const group=data?.cohorts?.[cohort],h=group?.horizons?.find(v=>v.horizon===horizon);
+ const d=h?.latest?.decision;
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—',pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
+ const age=data?.monitor?.checked_at?(Date.now()-Date.parse(data.monitor.checked_at))/1000:null;
+ const status=error?'API unavailable':!data?'Loading':Number.isFinite(age)&&age>60?'Worker heartbeat stale':(data.monitor?.status??data.status??'Unknown').replaceAll('_',' ');
+ return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)} style={{marginTop:14}}>
+  <summary>Reinforcement Learning Kalman V11 · combined decision intelligence</summary>
+  <p>Research only. Combines recorded V9 price and V10 directional votes with horizon agreement, volatility and expert dispersion checks. No executable trade recommendation.</p>
+  <label><input type="checkbox" checked={show} onChange={e=>setShow(e.target.checked)}/> Show current V9 price / V11 research classifications on main chart (core cohort)</label>
+  <p>{currentReady?'Current matched core cohort available':'Waiting for current matched core cohort'} · {status}</p>
+  {error&&<p role="alert">{error}</p>}
+  <p>Artifact {data?.artifact_id?.slice(0,12)??'Waiting'} · {group?.recorded_origins??0} recorded origins · {group?.pending_horizons??0} unresolved horizons</p>
+  <div style={{display:'flex',gap:12,flexWrap:'wrap'}}><label>Cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core</option><option value="RIDGE_MATCHED">Matched Ridge</option></select></label><label>Horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(v=><option key={v} value={v}>+{v} · {v*15} min</option>)}</select></label></div>
+  {d&&<><h3>Latest recorded classification (may be historical)</h3><p>Origin {new Date(h.latest.origin).toLocaleString()} · issued {new Date(h.latest.issued_at).toLocaleString()} · target {new Date(h.latest.target).toLocaleString()}</p>
+   <p><strong>{action(d.action)}</strong> · {d.regime} · aligned horizons {d.alignment}/5 · V9/V10 completed {d.n9}/{d.n10}</p>
+   <p>V9 price {num(d.v9_price)} · expected move {num(d.expected_move_bps)} bps · expert dispersion {num(d.spread_bps)} bps · volatility proxy {num(d.volatility_proxy_bps)} bps · move/volatility {num(d.move_to_volatility)}</p>
+   <p>V10 {action(d.v10_direction)} · BUY vote {pct(d.buy_score)} · SELL vote {pct(d.sell_score)} · actual {num(h.latest.actual)}</p>
+   <p>Reasons: {d.reasons.map(v=>v.replaceAll('_',' ')).join(' · ')}</p></>}
+  <h3>Matched forward research performance</h3><label><input type="checkbox" checked={post} onChange={e=>setPost(e.target.checked)}/> Only forecasts issued after both warmups</label>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origins','Signals','Accuracy','Net bps/origin','5-day net interval'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries((post?h?.post_warmup_metrics:h?.metrics)??{}).map(([k,m])=><tr key={k}><td>{k}</td><td>{m.nonoverlap.n}</td><td>{m.nonoverlap.signals}</td><td>{pct(m.nonoverlap.directional_accuracy)}</td><td>{num(m.nonoverlap.mean_net_bps_per_origin)}</td><td>{m.net_interval?.['5']?.interval?.map(num).join(' to ')??'Insufficient blocks'}</td></tr>)}</tbody></table></div>
+  <small>{data?.note}</small>
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1155,6 +1198,11 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const server=useKalmanServerStats(timeframe);
  const shadow=useKalmanShadow(timeframe);
  const rl=useKalmanRLForward(timeframe);
+ const [v11Open,setV11OpenState]=useState(()=>{try{return localStorage.getItem('kalman-online-v11-open')==='1'}catch{return false}});
+ const [showV11,setShowV11State]=useState(()=>{try{return localStorage.getItem('kalman-online-v11-overlay')==='1'}catch{return false}});
+ const setV11Open=v=>{setV11OpenState(v);try{localStorage.setItem('kalman-online-v11-open',v?'1':'0')}catch{}};
+ const setShowV11=v=>{setShowV11State(v);try{localStorage.setItem('kalman-online-v11-overlay',v?'1':'0')}catch{}};
+ const v11=useKalmanV11(timeframe,v11Open||showV11);
  const [showRL,setRLOverlay]=useState(()=>{try{return localStorage.getItem('kalman-rl-overlay')==='1'}catch{return false}});
  const setShowRL=v=>{setRLOverlay(v);try{localStorage.setItem('kalman-rl-overlay',v?'1':'0')}catch{}};
  const frame=kalmanFrameSummary(bars,timeframe,Date.now()/1000),k=frame.k,last=frame.last;
@@ -1168,6 +1216,10 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const rlRows=rl.data?.latest??[];
  const rlReady=timeframe==='M15'&&!rl.error&&last?.source==='ea_utc'&&Number.isFinite(last.close)&&last.close>0&&origin<=now&&now<origin+step&&rlRows.length===5&&!!rl.data?.artifact_id&&rlRows.every((r,i)=>r.horizon===i+1&&r.artifact_id===rl.data.artifact_id&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.issued_at)>=origin&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&['DQN_V4','DQN_V5'].every(key=>Number.isFinite(r.predictions?.[key])&&r.predictions[key]>0));
  const rlLines=showRL&&rlReady?RL_FORWARD_MODELS.slice(0,2).map(([key,label,color])=>({key,label,color,prices:[last.close,...rlRows.map(r=>r.predictions[key])]})):[];
+ const v11Rows=(v11.data?.cohorts?.CORE?.horizons??[]).map(h=>h.latest);
+ const v11Age=now-epoch(v11.data?.monitor?.checked_at);
+ const v11Ready=timeframe==='M15'&&!v11.error&&!!v11.data?.artifact_id&&Number.isFinite(v11Age)&&v11Age>=-5&&v11Age<=60&&last?.source==='ea_utc'&&origin<=now&&now<origin+step&&v11Rows.length===5&&v11Rows.every((r,i)=>r&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.issued_at)>=origin&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&Number.isFinite(r.decision?.v9_price)&&r.decision.v9_price>0&&[0,1,-1].includes(r.decision.action));
+ const v11Prices=showV11&&v11Ready?[last.close,...v11Rows.map(r=>r.decision.v9_price)]:[];
  const ridgeReady=last?.source==='ea_utc'&&Number.isFinite(last.close)&&last.close>0&&origin<=now&&now<origin+step&&rows.length===5&&Number.isFinite(modelCreated)&&rows.every((r,i)=>r.horizon===i+1&&epoch(r.origin)===origin&&epoch(r.target)===origin+(i+1)*step&&epoch(r.model_created_at)===modelCreated&&epoch(r.issued_at)>=Math.max(origin,modelCreated)&&epoch(r.issued_at)<origin+step&&epoch(r.issued_at)<=now&&r.reference===last.close&&Number.isFinite(r.predicted)&&r.predicted>0);
  const ridge=ridgeReady?[last.close,...rows.map(r=>r.predicted)]:[];
  const showOriginal=mode!=='optimized'&&usable,showRidge=mode!=='original'&&ridgeReady;
@@ -1183,7 +1235,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
  const lowerKey=bandType==='adaptive'?'adaptive_lower_bound':'lower_bound',upperKey=bandType==='adaptive'?'adaptive_upper_bound':'upper_bound';
  const bandReady=showRidge&&rows.every(r=>Number.isFinite(r[lowerKey])&&Number.isFinite(r[upperKey])&&r[lowerKey]>0&&r[lowerKey]<=r.predicted&&r.predicted<=r[upperKey]);
  const bandVisible=showBands&&bandReady;
- const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r[lowerKey],r[upperKey]]):[]),...rlLines.flatMap(r=>r.prices)];
+ const values=[...history.map(b=>b.close),...(showOriginal?projected:[]),...(showRidge?ridge:[]),...(bandVisible?rows.flatMap(r=>[r[lowerKey],r[upperKey]]):[]),...rlLines.flatMap(r=>r.prices),...v11Prices];
  const lo=values.length?Math.min(...values):0,hi=values.length?Math.max(...values):1;
  const pad=Math.max((hi-lo)*.12,hi*.00005,.01);
  const y=p=>22+(hi+pad-p)/(hi-lo+2*pad)*142;
@@ -1219,8 +1271,10 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
     <circle cx={split+dx*5} cy={y(ridge[5])} r="3" fill="#20c997"/>
    </>}
    {rlLines.map(line=><g key={line.key}><polyline points={line.prices.map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke={line.color} strokeWidth="1.8" strokeDasharray="2 3"><title>{line.label} · recorded shadow forecast</title></polyline>{line.prices.slice(1).map((p,i)=><circle key={i} cx={split+(i+1)*dx} cy={y(p)} r="2.1" fill={line.color}/>)}</g>)}
+   {v11Prices.length===6&&<g><polyline points={v11Prices.map((p,i)=>(split+i*dx)+','+y(p)).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="1.8" strokeDasharray="5 3"/>{v11Rows.map((r,i)=><circle key={i} cx={split+(i+1)*dx} cy={y(r.decision.v9_price)} r="3" fill={r.decision.action===1?'#20c997':r.decision.action===-1?'#f05268':'#8996a9'}><title>V11 research · {r.decision.action===1?'BUY':r.decision.action===-1?'SELL':'WAIT'} · {r.decision.reasons.join(', ')}</title></circle>)}</g>}
    <text x="12" y="195" fill="#8996a9" fontSize="12">Past closed prices</text><text x="430" y="195" textAnchor="end" fill="#8996a9" fontSize="12">+{step*horizon/60} min</text>
   </svg>:<div className="empty">Waiting for closed candles</div>}
+  {v11Prices.length===6&&<small style={{display:"block",color:"#38bdf8"}}>V9 price · V11 research markers: green BUY, red SELL, gray WAIT</small>}
   {rlLines.length>0&&<div style={{display:'flex',gap:12,flexWrap:'wrap'}}>{rlLines.map(line=><small key={line.key} style={{color:line.color}}>{line.label} · shadow</small>)}</div>}
   {timeframe==='M15'&&<KalmanRLForwardPanel key="rl-forward-panel" data={rl.data} error={rl.error} currentReady={rlReady} showRL={showRL} setShowRL={setShowRL}/>}
   {showOriginal&&<><small style={{color}}>Original Kalman</small><div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:6}}>{projected.slice(1).map((p,i)=><div key={i}><small>+{i+1}</small><div style={{fontWeight:600,fontSize:13}}>{fmt(p)}</div></div>)}</div></>}
@@ -1255,6 +1309,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanResidualV8Research key="residual-v8"/>}
   {timeframe==="M15"&&<KalmanOnlineV9 key="online-v9"/>}
   {timeframe==="M15"&&<KalmanOnlineV10 key="online-v10"/>}
+  {timeframe==="M15"&&<KalmanOnlineV11 key="online-v11" data={v11.data} error={v11.error} currentReady={v11Ready} show={showV11} setShow={setShowV11} open={v11Open} setOpen={setV11Open}/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
