@@ -172,3 +172,6 @@ urlpatterns += [path("strategy-history",strategy_history)]
 
 from .strategy_forward import performance as strategy_forward
 urlpatterns += [path("strategy-forward",strategy_forward)]
+
+from .strategy_adaptive import performance as strategy_adaptive
+urlpatterns += [path("strategy-adaptive",strategy_adaptive)]
