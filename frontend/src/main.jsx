@@ -1065,6 +1065,45 @@ function KalmanResidualV8Research(){
  </details>;
 }
 
+function KalmanOnlineV9(){
+ const [data,setData]=useState(null),[error,setError]=useState(''),[horizon,setHorizon]=useState(5),[cohort,setCohort]=useState('CORE'),[post,setPost]=useState(true);
+ const [open,setOpen]=useState(()=>{try{return localStorage.getItem('kalman-online-v9-open')==='1'}catch{return false}});
+ useEffect(()=>{
+  if(!open)return;
+  const c=new AbortController();let pending=false;
+  async function poll(){
+   if(pending||c.signal.aborted)return;pending=true;
+   try{const response=await fetch('/api/kalman-online/v9?timeframe=M15',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!response.ok)throw Error('V9 API returned '+response.status);
+    const v=await response.json();if(!c.signal.aborted){setData(v);setError('')}
+   }catch(e){if(!c.signal.aborted){setData(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{c.abort();clearInterval(timer)};
+ },[open]);
+ const group=data?.cohorts?.[cohort],h=group?.horizons?.find(v=>v.horizon===horizon);
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—',pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const minimum=data?.minimum_completed??30;
+ const age=data?.monitor?.checked_at?(Date.now()-Date.parse(data.monitor.checked_at))/1000:null;
+ const status=error?'API unavailable':!data?'Loading':Number.isFinite(age)&&age>60?'Worker heartbeat stale':(data.monitor?.status??data.status??'Unknown').replaceAll('_',' ');
+ return <details open={open} onToggle={e=>{const v=e.currentTarget.open;setOpen(v);try{localStorage.setItem('kalman-online-v9-open',v?'1':'0')}catch{}}} style={{marginTop:14}}>
+  <summary>Reinforcement Learning Kalman V9 · forward adaptive expert weighting</summary>
+  <p>Online learning from completed recorded forecasts only. No live execution. Core and Ridge-matched cohorts have independent states.</p>
+  {error&&<p role="alert">{error}</p>}
+  <p>{status} · artifact {data?.artifact_id?.slice(0,12)??'Waiting'} · {group?.recorded_origins??0} recorded origins · {group?.pending_horizons??0} unresolved horizons</p>
+  <div style={{display:'flex',gap:12,flexWrap:'wrap'}}><label>Expert cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core · 5 experts</option><option value="RIDGE_MATCHED">Matched Ridge · 6 experts</option></select></label><label>Horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(v=><option key={v} value={v}>+{v} · {v*15} min</option>)}</select></label></div>
+  <p>Completed source outcomes: {h?.learned_n??0} / {minimum} warmup · {h?.learned_n>=minimum?'Adaptive weights enabled':'Equal-weight warmup'}</p>
+  <progress style={{width:'100%'}} max={minimum} value={Math.min(h?.learned_n??0,minimum)}/>
+  <h3>Next-forecast weights</h3>
+  {Object.entries(h?.next_weights??{}).map(([k,w])=><div key={k} style={{margin:'8px 0'}}><small>{k} · {pct(w)} · recent MAE {num(h?.diagnostics?.[k]?.recent_mae_bps)} bps · lifetime MAE {num(h?.diagnostics?.[k]?.long_term_mae_bps)} bps</small><progress style={{display:'block',width:'100%',height:8}} max={1} value={w}/></div>)}
+  <h3>Matched forward performance</h3>
+  <label><input type="checkbox" checked={post} onChange={e=>setPost(e.target.checked)}/> Only forecasts issued after learning warmup</label>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Completed','Price MAE','MAE bps','Direction accuracy','Active accuracy','Coverage'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries((post?h?.post_warmup_metrics:h?.metrics)??{}).map(([k,m])=><tr key={k}><td>{k}</td><td>{m.n}</td><td>{num(m.mae)}</td><td>{num(m.mae_bps)}</td><td>{pct(m.direction_accuracy)}</td><td>{pct(m.active_accuracy)}</td><td>{pct(m.coverage)}</td></tr>)}</tbody></table></div>
+  {h?.latest&&<><h3>Latest recorded +{horizon} forecast</h3><p>Origin {new Date(h.latest.origin).toLocaleString()} · issued {new Date(h.latest.issued_at).toLocaleString()} · target {new Date(h.latest.target).toLocaleString()} · {h.latest.learned_n} outcomes known at issuance</p><p>Adaptive {num(h.latest.predictions.V9_ADAPTIVE)} · equal-weight {num(h.latest.predictions.EQUAL_WEIGHT)} · actual {num(h.latest.actual)}</p></>}
+  <details><summary>Post-warmup paired error differences</summary>{Object.entries(h?.comparisons??{}).map(([k,v])=><p key={k}>{k}: {num(v.mean_delta_bps)} bps · five-day interval {v.interval?.['5']?.interval?.map(num).join(' to ')??'Insufficient blocks'}</p>)}<small>Negative differences favor V9.</small></details>
+  <small>{data?.note}</small>
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1174,6 +1213,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanResidualV6Research key="residual-v6"/>}
   {timeframe==="M15"&&<KalmanResidualV7Research key="residual-v7"/>}
   {timeframe==="M15"&&<KalmanResidualV8Research key="residual-v8"/>}
+  {timeframe==="M15"&&<KalmanOnlineV9 key="online-v9"/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
