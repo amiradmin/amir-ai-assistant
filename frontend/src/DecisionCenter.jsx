@@ -3,7 +3,7 @@ import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 import {replayStrategies} from './strategyBacktest.js';
 import TradingJournal from './TradingJournal.jsx';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
-const endpoints={strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
+const endpoints={retraining:'/api/retraining',strategyAdaptive:'/api/strategy-adaptive?timeframe=M15',strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
 const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
@@ -308,6 +308,18 @@ function StrategyAdaptive({item,now}){
  <div className="dc-table"><table><thead><tr>{['Origin','Strategy','Side','Reason','Outcome','Net bps'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.recent??[]).map(r=><tr key={r.origin}><td>{stamp(r.origin)}</td><td>{labels[r.decision.strategy]??'—'}</td><td>{r.decision.side}</td><td>{words(r.decision.reason)}</td><td>{words(r.outcome?.status??(r.decision.strategy?'PENDING':'WAIT'))}</td><td>{fmt(r.outcome?.net_bps)}</td></tr>)}</tbody></table></div>
  <small>{data?.note??'Awaiting worker.'} Thresholds are experimental, and neither eligibility nor positive historical evidence guarantees profitability.</small></section>;
 }
+function Retraining({item,now}){
+ const data=item?.data,m=data?.monitor,age=now-Date.parse(m?.checked_at),fresh=Number.isFinite(age)&&age>=-5000&&age<=(m?.check_seconds??3600)*1000+120000;
+ const latest=data?.candidates?.[0],diagnostics=latest?.summary?.diagnostic_mae_bps??{};
+ return <section className="panel" id="automatic-retraining"><div className="heading"><div><h2>V18 · Automatic model retraining</h2><p>Frozen RL V4/V5 candidate cohorts · isolated CPU worker</p></div><strong>{item?.error?'API unavailable':!m?'Awaiting scheduler':!fresh?'Scheduler update overdue':words(m.status)}</strong></div>
+ <div className="dc-grid">{[['New verified M15 candles',(m?.new_verified_candles??'—')+' / '+(m?.minimum_new??100)],['Minimum training interval','24 hours'],['Scheduler interval','1 hour'],['Latest candidate',latest?.candidate_id?.slice(0,12)??'None'],['Last scheduler update',stamp(m?.checked_at)],['Automatic promotion','Disabled']].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
+ {m?.error&&<p role="alert">{m.error}</p>}
+ <h3>Latest candidate · retrospective diagnostic</h3><div className="dc-table"><table><thead><tr><th>Model</th><th>MAE bps</th></tr></thead><tbody>{Object.entries(diagnostics).map(([k,v])=><tr key={k}><td>{k}</td><td>{fmt(v)}</td></tr>)}</tbody></table></div>
+ {latest&&<p>Eligible samples {latest.summary.samples} · diagnostic {latest.summary.diagnostic_n} · restored-weight replay parity {latest.summary.replay_parity?'Passed':'Unverified'} · trained {stamp(latest.created_at)}</p>}
+ <h3>Candidate registry</h3><div className="dc-table"><table><thead><tr>{['Candidate','Created','Samples','Diagnostic n','Status'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.candidates??[]).map(c=><tr key={c.candidate_id}><td title={c.candidate_id}>{c.candidate_id.slice(0,12)}</td><td>{stamp(c.created_at)}</td><td>{c.summary.samples}</td><td>{c.summary.diagnostic_n}</td><td>Candidate only</td></tr>)}</tbody></table></div>
+ <h3>Training attempts</h3><div className="dc-table"><table><thead><tr>{['Started','Finished','Status','Details'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.attempts??[]).map(r=><tr key={r.id}><td>{stamp(r.started_at)}</td><td>{stamp(r.finished_at)}</td><td>{words(r.status)}</td><td>{r.details.error??r.details.candidate_id?.slice(0,12)??'—'}</td></tr>)}</tbody></table></div>
+ <small>{data?.note??'Awaiting worker.'} Existing Ridge and online learners are unaffected. A saved candidate is not an approved replacement.</small></section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -370,6 +382,7 @@ export default function DecisionCenter({onNavigate}){
   <StrategyForward item={s.strategyForward} now={now}/>
   <StrategyAdaptive item={s.strategyAdaptive} now={now}/>
   <TradingJournal manualPlan={manualPlan} chartFrame={chartFrame}/>
+  <Retraining item={s.retraining} now={now}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
