@@ -178,3 +178,6 @@ urlpatterns += [path("strategy-adaptive",strategy_adaptive)]
 
 from . import trading_journal
 urlpatterns += [path("trading-journal",trading_journal.journal),path("trading-journal/<uuid:trade_id>/close",trading_journal.close)]
+
+from .retraining import status as retraining_status
+urlpatterns += [path("retraining",retraining_status)]
