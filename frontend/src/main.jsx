@@ -1187,6 +1187,46 @@ function KalmanOnlineV11({data,error,currentReady,show,setShow,open,setOpen}){
  </details>;
 }
 
+function KalmanOnlineV12(){
+ const [open,setOpen]=useState(()=>{try{return localStorage.getItem('kalman-online-v12-open')==='1'}catch{return false}});
+ const [data,setData]=useState(null),[error,setError]=useState(''),[cohort,setCohort]=useState('CORE');
+ const [budget,setBudget]=useState(''),[units,setUnits]=useState(''),[lotStep,setLotStep]=useState('');
+ useEffect(()=>{
+  if(!open)return;
+  const c=new AbortController();let pending=false;
+  async function poll(){if(pending||c.signal.aborted)return;pending=true;
+   try{const r=await fetch('/api/kalman-online/v12?timeframe=M15',{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(10000)])});
+    if(!r.ok)throw Error('V12 API returned '+r.status);const v=await r.json();if(!c.signal.aborted){setData(v);setError('')}
+   }catch(e){if(!c.signal.aborted){setData(null);setError(e.message)}}finally{pending=false}
+  }
+  poll();const timer=setInterval(poll,15000);return()=>{c.abort();clearInterval(timer)};
+ },[open]);
+ const group=data?.cohorts?.[cohort],latest=group?.latest,p=latest?.setup,m=group?.nonoverlap;
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—',pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
+ const now=Date.now(),age=now-Date.parse(data?.monitor?.checked_at);
+ const current=!!latest&&!!data?.artifact_id&&latest.artifact_id===data.artifact_id&&Number.isFinite(age)&&age>=-5000&&age<=60000&&Date.parse(latest.issued_at)<=now&&now<Date.parse(latest.entry_at)&&now>=Date.parse(latest.origin)&&!error;
+ const valid=[budget,units,lotStep].every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>0);
+ const lots=current&&p?.action&&valid&&p.risk_per_unit_worst>0?Math.floor(Number(budget)/(p.risk_per_unit_worst*Number(units))/Number(lotStep))*Number(lotStep):null;
+ return <details open={open} onToggle={e=>{const v=e.currentTarget.open;setOpen(v);try{localStorage.setItem('kalman-online-v12-open',v?'1':'0')}catch{}}} style={{marginTop:14}}>
+  <summary>Reinforcement Learning Kalman V12 · paper risk and entry intelligence</summary>
+  <p>Research only · +75-minute V11 classification · next M15 open entry · four complete future candles. No orders or executable quotes.</p>
+  {error&&<p role="alert">{error}</p>}
+  <p>{!data?'Loading':age>60000?'Worker heartbeat stale':(data.monitor?.status??data.status).replaceAll('_',' ')} · artifact {data?.artifact_id?.slice(0,12)??'Waiting'} · {group?.recorded_origins??0} recorded · {group?.pending??0} pending</p>
+  <label>Cohort <select value={cohort} onChange={e=>setCohort(e.target.value)}><option value="CORE">Core</option><option value="RIDGE_MATCHED">Matched Ridge</option></select></label>
+  <div className="metric"><small>{current?'Current recorded paper setup':'No current actionable research setup'}</small><strong>{current?action(p?.action):'WAIT'}</strong><small>{current?p?.reasons?.map(v=>v.replaceAll('_',' ')).join(' · '):'Missing or expired matched source; historical setups remain in the ledger below.'}</small></div>
+  {current&&p?.action!==0&&<><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:8}}>
+   {Object.entries({'Entry low':p.entry_low,'Entry high':p.entry_high,'Stop':p.stop,'Target':p.target,'Worst net reward/risk':p.net_rr_worst,'ATR (20)':p.atr,'Prior support':p.support,'Prior resistance':p.resistance}).map(([k,v])=><div className="metric" key={k}><small>{k}</small><strong>{num(v)}</strong></div>)}</div>
+   <p>Hypothetical entry {new Date(latest.entry_at).toLocaleString()} only if open is inside the zone; expires at {new Date(latest.target_at).toLocaleString()}.</p>
+   <h3>Paper position-size calculator</h3><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><label>Risk budget USD <input type="number" min="0" value={budget} onChange={e=>setBudget(e.target.value)}/></label><label>Broker ounces per lot <input type="number" min="0" value={units} onChange={e=>setUnits(e.target.value)}/></label><label>Broker lot increment <input type="number" min="0" value={lotStep} onChange={e=>setLotStep(e.target.value)}/></label></div>
+   <p>Illustrative rounded-down lots: {num(lots)}. Worst zone risk per ounce incl. assumed cost: ${num(p.risk_per_unit_worst)}.</p><small>Verify contract size and minimum/maximum volume with your broker. No margin, leverage, additional slippage, currency conversion or gap protection is modeled; actual losses can exceed the budget.</small></>}
+  <h3>Forward paper evaluation</h3><p>Accepted setups {group?.setups??0} · nonoverlapping selected {m?.selected??0} · filled {m?.filled??0} · pending/unresolved {m?.unresolved??0} · positive fill rate {pct(m?.positive_rate)} · mean net bps/fill {num(m?.mean_net_bps_per_fill)}</p>
+  <p>{Object.entries(group?.outcomes??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')}</p>
+  <div style={{overflowX:'auto'}}><table><thead><tr>{['Origin','Classification','Entry zone','Stop','Target','Outcome','Net bps'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(group?.recent??[]).map(v=><tr key={v.origin}><td>{new Date(v.origin).toLocaleString()}</td><td>{action(v.setup.action)}</td><td>{num(v.setup.entry_low)} – {num(v.setup.entry_high)}</td><td>{num(v.setup.stop)}</td><td>{num(v.setup.target)}</td><td>{v.outcome?.status??'PENDING'}</td><td>{num(v.outcome?.net_bps)}</td></tr>)}</tbody></table></div>
+  <small>{data?.note}</small>
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1310,6 +1350,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanOnlineV9 key="online-v9"/>}
   {timeframe==="M15"&&<KalmanOnlineV10 key="online-v10"/>}
   {timeframe==="M15"&&<KalmanOnlineV11 key="online-v11" data={v11.data} error={v11.error} currentReady={v11Ready} show={showV11} setShow={setShowV11} open={v11Open} setOpen={setV11Open}/>}
+  {timeframe==="M15"&&<KalmanOnlineV12 key="online-v12"/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
