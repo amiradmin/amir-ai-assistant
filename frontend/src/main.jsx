@@ -962,6 +962,37 @@ function KalmanRLForwardPanel({data,error,currentReady,showRL,setShowRL}){
  </details>;
 }
 
+function KalmanResidualV6Research(){
+ const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[horizon,setHorizon]=useState(5);
+ const controller=React.useRef(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ async function run(){
+  controller.current?.abort();const c=new AbortController();controller.current=c;
+  setBusy(true);setError('');setData(null);
+  try{
+   const response=await fetch('/api/kalman-dqn/v6?timeframe=M15',{cache:'no-store',signal:c.signal});
+   if(!response.ok)throw Error('V6 API returned '+response.status);
+   const v=await response.json();if(!c.signal.aborted)setData(v);
+  }catch(e){if(!c.signal.aborted)setError(e.message)}finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const num=v=>Number.isFinite(v)?v.toFixed(3):'—';
+ const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
+ return <details style={{marginTop:14}}><summary>Reinforcement Learning Kalman V6 · horizon-specific residual correction</summary>
+  <p>Contextual reward learning: ten correction actions per horizon, with separate residual fitting, reward fitting, validation and purged walk-forward tests. No sequential DQN or live promotion.</p>
+  <button type="button" disabled={busy} onClick={run}>{busy?'Evaluating residual actions…':'Run V6 research'}</button>
+  {error&&<p role="alert">{error}</p>}
+  {data&&<><p>{data.status.replaceAll('_',' ')} · {data.samples} eligible origins · {data.bars} candles</p>
+   {Object.keys(data.summary??{}).length>0&&<>
+    <label>Forecast horizon <select value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[1,2,3,4,5].map(h=><option key={h} value={h}>+{h} · {h*15} min</option>)}</select></label>
+    <div style={{overflowX:'auto'}}><table><thead><tr>{['Model','Origins','Mean 5-candle MAE bps','Selected MAE bps','Price MAE','Direction accuracy','Active accuracy','Coverage'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{Object.entries(data.summary).map(([k,v])=>{const h=v.horizons[horizon-1];return <tr key={k}><td>{k}</td><td>{v.n}</td><td>{num(v.mae_bps)}</td><td>{num(h.mae_bps)}</td><td>{num(h.mae)}</td><td>{pct(h.direction_accuracy)}</td><td>{pct(h.active_accuracy)}</td><td>{pct(h.coverage)}</td></tr>})}</tbody></table></div>
+    <details><summary>Validation gate and correction actions</summary>{data.folds.map(f=><div key={f.fold}><h4>Fold {f.fold} · {f.status}</h4><small>Fit {f.fit_n} · Reward fit {f.reward_fit_n} · Validation {f.validation_n} · Test {f.test_n}</small>{f.enabled&&<><p>Selected horizon: {f.enabled[horizon-1]?'Learned correction':'Fallback · '+f.fallback[horizon-1]} · validation raw {num(f.validation_raw_mae_bps[horizon-1])} vs best {num(f.validation_best_mae_bps[horizon-1])} bps</p><p>{data.actions.map((a,i)=>a+': '+f.action_counts[horizon-1][i]).join(' | ')}</p></>}</div>)}</details>
+    <details><summary>Paired error differences · negative is better</summary>{Object.entries(data.comparisons??{}).map(([k,v])=><p key={k}>{k} · overall {num(v.mean_loss_difference_bps)} bps · selected horizon {num(v.horizon_loss_difference_bps[horizon-1])} bps · five-day interval {v.interval?.['5']?.interval?.map(num).join(' to ')??'Insufficient blocks'}</p>)}</details>
+   </>}
+   <small>{data.note}</small>
+  </>}
+ </details>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -1068,6 +1099,7 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
   {timeframe==="M15"&&<KalmanDQNResearch/>}
   {timeframe==="M15"&&<KalmanDQNV4Research/>}
   {timeframe==="M15"&&<KalmanDQNV5Research/>}
+  {timeframe==="M15"&&<KalmanResidualV6Research key="residual-v6"/>}
   {timeframe==="M15"&&<KalmanMultiframeResearch/>}
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
