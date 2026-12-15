@@ -891,6 +891,51 @@ function KalmanDQNV5Research(){
  </details>;
 }
 
+function KalmanResearchPagination({timeframe}){
+ const [page,setPage]=useState(0);
+ const perPage=3;
+ const top=React.useRef(null);
+ const entries=[
+  {id:"KalmanAdaptiveResearch",node:<KalmanAdaptiveResearch timeframe={timeframe}/>},
+  {id:"KalmanRegimeMonitor",node:<KalmanRegimeMonitor timeframe={timeframe}/>},
+  {id:"KalmanRegimeSpecialists",node:<KalmanRegimeSpecialists timeframe={timeframe}/>},
+  {id:"KalmanDirectionalResearch",node:<KalmanDirectionalResearch timeframe={timeframe}/>},
+  {id:"KalmanFeatureResearch",node:<KalmanFeatureResearch timeframe={timeframe}/>},
+  {id:"KalmanWalkforward",node:<KalmanWalkforward timeframe={timeframe}/>},
+  ...(timeframe==="M15"?[
+   {id:"KalmanWalkforwardV2",node:<KalmanWalkforwardV2/>},
+   {id:"KalmanDirectionalV2",node:<KalmanDirectionalV2/>},
+   {id:"KalmanEnsemble",node:<KalmanEnsemble/>},
+   {id:"KalmanFeatureSelection",node:<KalmanFeatureSelection/>},
+   {id:"DirectionalShadowMonitor",node:<DirectionalShadowMonitor/>},
+   {id:"KalmanBanditResearch",node:<KalmanBanditResearch/>},
+   {id:"KalmanQLearningResearch",node:<KalmanQLearningResearch/>},
+   {id:"KalmanDQNResearch",node:<KalmanDQNResearch/>},
+   {id:"KalmanDQNV4Research",node:<KalmanDQNV4Research/>},
+   {id:"KalmanDQNV5Research",node:<KalmanDQNV5Research/>},
+   {id:"KalmanMultiframeResearch",node:<KalmanMultiframeResearch/>},
+  ]:[])
+ ];
+ const pages=Math.max(1,Math.ceil(entries.length/perPage));
+ const current=Math.min(page,pages-1);
+ const first=current*perPage;
+ function go(next){
+  setPage(Math.max(0,Math.min(next,pages-1)));
+  top.current?.scrollIntoView({block:'start',behavior:'auto'});
+ }
+ return <div ref={top} style={{scrollMarginTop:16,margin:'12px 0'}} data-kalman-research-pagination>
+  {entries.slice(first,first+perPage).map(entry=><div key={entry.id} data-kalman-research-entry={entry.id}>{entry.node}</div>)}
+  <nav aria-label="Research pagination" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12,padding:'12px 0',borderTop:'1px solid #354154'}}>
+   <small aria-live="polite">Showing {first+1}–{Math.min(first+perPage,entries.length)} of {entries.length} research sections</small>
+   <div className="tabs" style={{display:'flex',flexWrap:'wrap',gap:4}}>
+    <button type="button" disabled={current===0} onClick={()=>go(current-1)}>Previous</button>
+    {Array.from({length:pages},(_,i)=><button type="button" key={i} className={current===i?'active':''} aria-current={current===i?'page':undefined} aria-label={'Research page '+(i+1)} onClick={()=>go(i)}>{i+1}</button>)}
+    <button type="button" disabled={current===pages-1} onClick={()=>go(current+1)}>Next</button>
+   </div>
+  </nav>
+ </div>;
+}
+
 function KalmanForecastChart({bars,timeframe,onSelect}){
  const horizon=5,step=KALMAN_FRAMES[timeframe];
  const [mode,setMode]=useState(()=>{try{const m=localStorage.getItem('kalman-chart-model');return ['original','optimized','compare'].includes(m)?m:'original'}catch{return 'original'}});
@@ -970,30 +1015,14 @@ function KalmanForecastChart({bars,timeframe,onSelect}){
    {uncertainty?.volatility_holdout_coverage&&<><h3>Static vs volatility-aware · matched comparison</h3><p>Volatility scale uses the last {uncertainty.volatility_window} returns at forecast origin. Both methods use the same calibration and holdout predictions.</p><div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Static test coverage','Adaptive test coverage','Static test width','Adaptive test width','Paired live samples','Static live coverage','Adaptive live coverage','Static live width','Adaptive live width'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{Array.from({length:5},(_,i)=>{const v=shadow.result?.paired_interval_coverage?.find(r=>r.horizon===i+1);return <tr key={i}><td>+{i+1}</td><td>{pct(100*uncertainty.holdout_coverage[i])}</td><td>{pct(100*uncertainty.volatility_holdout_coverage[i])}</td><td>{fmt(uncertainty.static_mean_width[i])}</td><td>{fmt(uncertainty.volatility_mean_width[i])}</td><td>{v?.n??0}</td><td>{v?pct(100*v.static_coverage):'—'}</td><td>{v?pct(100*v.adaptive_coverage):'—'}</td><td>{fmt(v?.static_mean_width)}</td><td>{fmt(v?.adaptive_mean_width)}</td></tr>})}</tbody></table></div></>}
    <small>These are marginal closing-price intervals, not a simultaneous five-candle confidence region, intrabar high/low forecast, or guaranteed trading range. Live coverage uses only bounds recorded before outcomes.</small>
   </details>}
-  <KalmanForecastReview key={timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
+  <KalmanForecastReview key={"forecast-review-"+timeframe+"-"+mode} timeframe={timeframe} mode={mode}/>
   <KalmanLiveLearningMonitor timeframe={timeframe} result={shadow.result}/>
-  <KalmanAdaptiveResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanRegimeMonitor key={timeframe} timeframe={timeframe}/>
-  <KalmanRegimeSpecialists key={timeframe} timeframe={timeframe}/>
-  <KalmanDirectionalResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanFeatureResearch key={timeframe} timeframe={timeframe}/>
-  <KalmanWalkforward key={timeframe} timeframe={timeframe}/>
-  {timeframe==="M15"&&<KalmanWalkforwardV2/>}
-  {timeframe==="M15"&&<KalmanDirectionalV2/>}
-  {timeframe==="M15"&&<KalmanEnsemble/>}
-  {timeframe==="M15"&&<KalmanFeatureSelection/>}
-  {timeframe==="M15"&&<DirectionalShadowMonitor/>}
-  {timeframe==="M15"&&<KalmanBanditResearch/>}
-  {timeframe==="M15"&&<KalmanQLearningResearch/>}
-  {timeframe==="M15"&&<KalmanDQNResearch/>}
-  {timeframe==="M15"&&<KalmanDQNV4Research/>}
-  {timeframe==="M15"&&<KalmanDQNV5Research/>}
-  {timeframe==="M15"&&<KalmanMultiframeResearch/>}
+  <KalmanResearchPagination key={"research-pagination-"+timeframe} timeframe={timeframe}/>
   <details style={{marginTop:14}}><summary>Original forecast performance · candles 1–5</summary>
    <div style={{overflowX:'auto'}}><table><thead><tr>{['Horizon','Direction probability','Directional accuracy','Mean price error','Samples'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{stats.map((v,i)=><tr key={i}><td>+{i+1}</td><td>{usable&&v.probability!==null?pct(v.probability):'Not calibrated'}</td><td>{pct(v.accuracy)}</td><td>{pct(v.mape)}</td><td>{v.n}</td></tr>)}</tbody></table></div>
    <small>Direction is measured relative to the observed close at forecast origin. Probability is a smoothed historical hit rate for the same forecast direction, not a validated predictive distribution. Price error is mean absolute percentage error. Only exact, verified closed target candles count.</small>
   </details>
-  <KalmanHistoricalReplay key={timeframe} timeframe={timeframe}/>
+  <KalmanHistoricalReplay key={"historical-replay-"+timeframe} timeframe={timeframe}/>
   <KalmanOptimizer key={"optimizer-"+timeframe} timeframe={timeframe}/>
   <KalmanHistoricalLearning key={"learning-"+timeframe} timeframe={timeframe}/>
   <KalmanShadowPerformance key={"shadow-"+timeframe} timeframe={timeframe} result={shadow.result} error={shadow.error}/>
