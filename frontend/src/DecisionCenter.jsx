@@ -154,10 +154,19 @@ function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,c
  const values=[reference,...projected.map(v=>v.close),...(compare?models.flatMap(m=>m.prices):[])].filter(Number.isFinite);
  const min=Math.min(...values),max=Math.max(...values),pad=Math.max((max-min)*padding,.05),lo=min-pad,hi=max+pad;
  const x=i=>75+i*155,y=v=>30+(hi-v)/(hi-lo)*170;
- const [hover,setHover]=useState(null);
+ const [hover,setHover]=useState(null),[cursor,setCursor]=useState(null);
+ const svgRef=useRef(null);
+ function point(e){
+  const svg=svgRef.current,m=svg?.getScreenCTM();if(!m)return null;
+  const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+  const q=p.matrixTransform(m.inverse());
+  return q.x>=20&&q.x<=920&&q.y>=30&&q.y<=200?{x:q.x,y:q.y}:null;
+ }
+ function priceAt(p){return hi-(p.y-30)/170*(hi-lo)}
+ const cursorPrice=cursor?priceAt(cursor):null;
  return <section className="dc-forecast-zoom" style={{border:'1px solid #354154',borderRadius:8,padding:14,margin:'12px 0'}}>
  <div className="heading"><div><h3>Forecast zoom · {tf}</h3><small>{model.label} · independently scaled price axis · USD/oz</small></div><strong>Reference {fmt(reference)}</strong></div>
- <svg viewBox="0 0 1000 260" width="100%" role="img" aria-label="Five projected candle bodies, independently scaled">
+ <svg ref={svgRef} viewBox="0 0 1000 260" width="100%" role="img" aria-label="Five projected candle bodies, independently scaled. Move pointer for price crosshair, click to copy cursor price." style={{cursor:"crosshair"}} onPointerMove={e=>setCursor(point(e))} onPointerLeave={()=>setCursor(null)} onPointerCancel={()=>setCursor(null)} onClick={e=>{const p=point(e);if(p)void onCopy(priceAt(p))}}>
  <rect x="150" y="12" width="770" height="205" fill="#60a5fa" opacity=".06"/>
  {[0,1,2,3,4].map(i=>{const p=hi-(hi-lo)*i/4;return <g key={i}><line x1="20" x2="920" y1={y(p)} y2={y(p)} stroke="#8996a9" opacity=".25"/><text x="928" y={y(p)+4} fontSize="12" fill="currentColor">{fmt(p)}</text></g>})}
  <line x1="20" x2="920" y1={y(reference)} y2={y(reference)} stroke="#8996a9" strokeDasharray="4 4"/><circle cx={x(0)} cy={y(reference)} r="4" fill="#8996a9"/>
@@ -168,7 +177,15 @@ function ForecastZoom({model,projected,reference,models,tf,step,origin,padding,c
  <text x={x(i+1)} y={Math.max(13,Math.min(y(p.open),y(p.close))-8)} textAnchor="middle" fill={c} fontSize="13" fontWeight="bold">{fmt(p.close)}</text>
  <text x={x(i+1)} y="235" textAnchor="middle" fill="currentColor" fontSize="12">+{i+1} · {new Date((origin+(i+1)*step)*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}</text>
  <title>+{i+1} · Open {fmt(p.open)} · Close {fmt(p.close)} · Change {fmt(p.close-p.open)} USD/oz</title></g>})}
+ {cursor&&<g pointerEvents="none">
+ <line x1="20" x2="920" y1={cursor.y} y2={cursor.y} stroke="#cbd5e1" opacity=".85" strokeDasharray="4 4"/>
+ <line x1={cursor.x} x2={cursor.x} y1="30" y2="200" stroke="#cbd5e1" opacity=".85" strokeDasharray="4 4"/>
+ <circle cx={cursor.x} cy={cursor.y} r="2.5" fill="#e5eaf2"/>
+ <rect x="922" y={cursor.y-11} width="77" height="22" rx="3" fill="#334155"/>
+ <text x="960" y={cursor.y+4} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">{fmt(cursorPrice)}</text>
+ </g>}
  </svg>
+ <small>Move the crosshair anywhere in the plot to read its price. Click to copy the crosshair price (not necessarily a predicted close).</small>
  {compare&&<div className="dc-controls">{models.map(m=><small key={m.key} style={{color:m.color}}>{m.label}</small>)}</div>}
  <div className="dc-grid">{projected.map((p,i)=><div className="metric" key={i} style={{borderColor:hover===i?'#60a5fa':undefined}}><small>+{i+1} · {step*(i+1)/60}m</small><strong style={{color:p.close>p.open?'#20c997':p.close<p.open?'#f05268':undefined}}>{fmt(p.close)}</strong><small>Open {fmt(p.open)} · Δ {fmt(p.close-p.open)}</small><button onClick={()=>void onCopy(p.close)}>Copy close</button></div>)}</div>
  <small>Magnified forecast range, not the historical chart scale. First projected open = last closed price; subsequent opens = preceding projected closes. No future high/low or wicks are inferred.</small>
