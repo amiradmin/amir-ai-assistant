@@ -1,5 +1,6 @@
 import React,{useEffect,useState,useRef} from 'react';
 import {scanStrategies,STRATEGIES} from './strategyScanner.js';
+import {replayStrategies} from './strategyBacktest.js';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
 const endpoints={v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
@@ -260,6 +261,28 @@ function StrategyIntelligence({snapshot,now}){
  <small>Score = fraction of five equally weighted heuristic conditions met, not probability, expected return or entry quality. A match means 5/5, a watch means 4/5, ties are ambiguous. Rules use only closed verified candles and prior structure; thresholds are unvalidated. No live order, automatic entry, or change to V11/V12. V15 does not record forward outcomes yet.</small>
  </section>;
 }
+function StrategyBacktest(){
+ const [tf,setTf]=useState('M15'),[cost,setCost]=useState(2),[period,setPeriod]=useState('later'),[result,setResult]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const request=useRef(null);
+ useEffect(()=>()=>request.current?.abort(),[]);
+ async function run(){
+  const c=new AbortController();request.current?.abort();request.current=c;setBusy(true);setError('');setResult(null);
+  try{const response=await fetch('/api/strategy-history?timeframe='+tf,{cache:'no-store',signal:AbortSignal.any([c.signal,AbortSignal.timeout(60000)])});
+   if(!response.ok)throw Error('History API HTTP '+response.status);
+   const payload=await response.json();if(payload.timeframe!==tf||payload.step!==frames[tf]||!Array.isArray(payload.bars))throw Error('Unexpected history response');
+   const replay=replayStrategies(payload.bars,payload.step);if(!c.signal.aborted)setResult({tf,...replay});
+  }catch(e){if(!c.signal.aborted)setError(e.message)}finally{if(!c.signal.aborted)setBusy(false)}
+ }
+ const group=result?.groups?.[period],rows=STRATEGIES.map(([id,label])=>({id,label,data:group?.[id]}));
+ const date=t=>Number.isFinite(t)?new Date(t*1000).toISOString():'—';
+ return <section className="panel" id="strategy-backtest"><div className="heading"><div><h2>V15.1 · Strategy backtesting</h2><p>Historical replay · same V15 rules · no training or live promotion</p></div><button disabled={busy} onClick={run}>{busy?'Running…':'Run historical replay'}</button></div>
+ <div className="dc-controls"><label>Timeframe <select value={tf} disabled={busy} onChange={e=>{setTf(e.target.value);setResult(null);setError('')}}>{['M5','M15','H1','H4'].map(v=><option key={v}>{v}</option>)}</select></label><label>Round-trip costs <select value={cost} onChange={e=>setCost(Number(e.target.value))}>{[2,5,10].map(v=><option key={v} value={v}>{v} bps</option>)}</select></label><label>Chronological segment <select value={period} onChange={e=>setPeriod(e.target.value)}><option value="later">Later 30%</option><option value="earlier">Earlier 70%</option></select></label></div>
+ {error&&<p role="alert">{error}</p>}{result?<><div className="dc-grid">{[['Stored closed bars',result.bars],['Verified OHLC bars',result.verified],['Earlier eligible origins',result.eligible.earlier],['Later eligible origins',result.eligible.later]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div><p>History: {date(result.first)} – {date(result.last)} · chronological boundary {date(result.split)}</p>
+ <div className="dc-table"><table><thead><tr>{['Strategy','Matches','Selected','Unresolved','Completed','Positive rate','Expectancy bps','Profit factor','Net bps','Max drawdown bps','Evidence'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{rows.map(({id,label,data:d})=>{const m=d?.costs?.[cost];return <tr key={id}><td>{label}</td><td>{d?.matches??0}</td><td>{d?.selected??0}</td><td>{d?.unresolved??0}</td><td>{m?.n??0}</td><td>{pct(m?.winRate)}</td><td>{fmt(m?.expectancy)}</td><td>{fmt(m?.profitFactor)}</td><td>{fmt(m?.net)}</td><td>{fmt(m?.drawdown)}</td><td>{!m?.n?'No outcomes':m.n<30?'Small sample':'Descriptive only'}</td></tr>})}</tbody></table></div>
+ <h3>Cost sensitivity · selected segment</h3><div className="dc-table"><table><thead><tr><th>Strategy</th>{[2,5,10].map(v=><th key={v}>{v} bps cost · net bps/fill</th>)}</tr></thead><tbody>{rows.map(({id,label,data:d})=><tr key={id}><td>{label}</td>{[2,5,10].map(v=><td key={v}>{fmt(d?.costs?.[v]?.expectancy)}</td>)}</tr>)}</tbody></table></div></>:<p>Run a replay on up to 20,000 stored closed bars. Only consecutive EA-verified history is eligible.</p>}
+ <small>Only 5/5 unique-direction patterns are eligible. One full candle latency, then entry at next open; fixed 1.25 ATR stop, 2.5 ATR target, five holding candles. Adverse stop gaps use the open; both barriers in one candle use the stop. Each strategy reserves its full window independently before outcomes are checked, so rows are not a combined portfolio. Split-crossing windows are excluded; earlier data can warm up later rules. No fitting or threshold optimization. Missing outcomes are counted separately and excluded. Returns and drawdown are additive equal-notional bps, not account equity. Historical results are not independent forward validation.</small>
+ </section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -318,6 +341,7 @@ export default function DecisionCenter({onNavigate}){
   </section>
   <section className="panel"><h2>Market context · multiple timeframes</h2><div className="dc-grid">{Object.keys(frames).map(tf=>{const v=context(data(tf)?.bars??[],tf,now);return <Metric key={tf} label={tf} value={v.trend} detail={v.ready?'Slope '+fmt(v.slope)+' bps/bar':'Missing, stale or insufficient verified data'}/>})}</div><small>Context only; the M15 V11/V12 policy is not overridden by higher timeframes.</small></section>
   <StrategyIntelligence snapshot={s} now={now}/>
+  <StrategyBacktest/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
