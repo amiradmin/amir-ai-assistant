@@ -151,3 +151,6 @@ urlpatterns += [path("kalman-dqn/v7",residual_v7_research)]
 
 from .kalman_bandit import residual_v8_research
 urlpatterns += [path("kalman-dqn/v8",residual_v8_research)]
+
+from .kalman_online_v9 import performance as kalman_online_v9_performance
+urlpatterns += [path("kalman-online/v9",kalman_online_v9_performance)]
