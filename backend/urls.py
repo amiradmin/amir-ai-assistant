@@ -175,3 +175,6 @@ urlpatterns += [path("strategy-forward",strategy_forward)]
 
 from .strategy_adaptive import performance as strategy_adaptive
 urlpatterns += [path("strategy-adaptive",strategy_adaptive)]
+
+from . import trading_journal
+urlpatterns += [path("trading-journal",trading_journal.journal),path("trading-journal/<uuid:trade_id>/close",trading_journal.close)]
