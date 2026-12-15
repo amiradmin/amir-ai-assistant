@@ -5,7 +5,8 @@ from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MODELS
 from backend.kalman_rl_forward import stats
 from assistant.rolling_ensemble import KEY,MIN_SAMPLES
-ALL_MODELS=(*MODELS,KEY)
+from assistant.rolling_ridge import KEY as RIDGE_KEY
+ALL_MODELS=(*MODELS,KEY,RIDGE_KEY)
 
 @api_view(["GET"])
 def performance(request):
@@ -14,6 +15,13 @@ def performance(request):
     with connection() as conn:
         if not all(conn.execute("SELECT to_regclass(%s)",(t,)).fetchone()[0] for t in ("rolling_forecast_v1","rolling_forecast_monitor")):
             return Response(dict(status="WAITING_FOR_WORKER",timeframe=frame,latest=[],stats=[]))
+        ridge=None
+        if conn.execute("SELECT to_regclass('rolling_ridge_monitor')").fetchone()[0]:
+            rr=conn.execute("SELECT checked_at,payload FROM rolling_ridge_monitor WHERE id=1").fetchone()
+            if rr:ridge=dict(rr[1],checked_at=rr[0])
+        if ridge and ridge.get("artifact_id") and conn.execute("SELECT to_regclass('rolling_ridge_artifact')").fetchone()[0]:
+            a=conn.execute("SELECT created_at,payload FROM rolling_ridge_artifact WHERE artifact_id=%s",(ridge["artifact_id"],)).fetchone()
+            if a:ridge.update(created_at=a[0],data_end=a[1]["data_end"],diagnostics={k:v["diagnostic"] for k,v in a[1]["groups"].items() if k.startswith(frame+"/")})
         m=conn.execute("SELECT checked_at,payload FROM rolling_forecast_monitor WHERE id=1").fetchone()
         learning_exists=conn.execute("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='rolling_forecast_v1' AND column_name='learning')").fetchone()[0]
         extra="learning" if learning_exists else "NULL::jsonb"
@@ -36,6 +44,12 @@ def performance(request):
         for phase in entry["phases"]:
             subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
             phase["learned_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in ALL_MODELS}
+    for entry in output:
+        group=[r for r in rows if r[1]==entry["horizon"] and r[6] is not None and RIDGE_KEY in r[5]]
+        entry["ridge_matched"]={k:stats([(r[5],r[6],r[4]) for r in group],k) for k in ALL_MODELS}
+        for phase in entry["phases"]:
+            subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
+            phase["ridge_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in ALL_MODELS}
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
@@ -46,5 +60,5 @@ def performance(request):
             if len(recent)==20:break
         review[str(h)]=list(reversed(recent))
     return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,monitor=dict(m[1],checked_at=m[0]) if m else None,
-        latest=latest,stats=output,review=review,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
-        note="Five aligned timeframe closes, refreshed at verified M1 origins. Fixed damped Kalman slope recipes; not retrained Ridge or DQN. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
+        latest=latest,stats=output,review=review,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
+        note="Five aligned timeframe closes, refreshed at verified M1 origins. Includes dedicated rolling Ridge shadow predictions when an eligible artifact exists; standard Ridge and DQN unchanged. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
