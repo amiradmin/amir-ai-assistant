@@ -8,13 +8,6 @@ from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from assistant.timescale_store import connection
 
-SCHEMA="""CREATE TABLE IF NOT EXISTS trading_journal_v1(
- id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
- opened_at TIMESTAMPTZ NOT NULL, closed_at TIMESTAMPTZ,
- payload JSONB NOT NULL, ai_context JSONB NOT NULL, closing JSONB,
- CHECK(closed_at IS NULL OR closed_at>=opened_at),
- CHECK((closed_at IS NULL)=(closing IS NULL))
-);"""
 STRATEGIES=("pullback","breakout","support","resistance","range","compression","other")
 FRAMES=("M1","M5","M15","H1","H4")
 def number(data,key,zero=False,signed=False):
