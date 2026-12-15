@@ -2,7 +2,7 @@ import React,{useEffect,useState,useRef} from 'react';
 import {scanStrategies,STRATEGIES} from './strategyScanner.js';
 import {replayStrategies} from './strategyBacktest.js';
 const frames={M1:60,M5:300,M15:900,H1:3600,H4:14400};
-const endpoints={v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
+const endpoints={strategyForward:'/api/strategy-forward?timeframe=M15',v14:'/api/forward-performance?timeframe=M15',source:'/api/kalman-rl-forward',v9:'/api/kalman-online/v9',v10:'/api/kalman-online/v10',v11:'/api/kalman-online/v11',v12:'/api/kalman-online/v12',...Object.fromEntries(Object.keys(frames).map(f=>[f,'/api/market?symbol=XAUUSD_l&timeframe='+f+'&limit=300&kalman=1']))};
 const fmt=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
 const action=v=>v===1?'BUY':v===-1?'SELL':v===0?'WAIT':'—';
@@ -283,6 +283,18 @@ function StrategyBacktest(){
  <small>Only 5/5 unique-direction patterns are eligible. One full candle latency, then entry at next open; fixed 1.25 ATR stop, 2.5 ATR target, five holding candles. Adverse stop gaps use the open; both barriers in one candle use the stop. Each strategy reserves its full window independently before outcomes are checked, so rows are not a combined portfolio. Split-crossing windows are excluded; earlier data can warm up later rules. No fitting or threshold optimization. Missing outcomes are counted separately and excluded. Returns and drawdown are additive equal-notional bps, not account equity. Historical results are not independent forward validation.</small>
  </section>;
 }
+function StrategyForward({item,now}){
+ const [cost,setCost]=useState(2),[selected,setSelected]=useState('compression');
+ const data=item?.data,monitor=data?.monitor,age=now-Date.parse(monitor?.checked_at),ready=Number.isFinite(age)&&age>=-5000&&age<=60000;
+ const records=data?.strategies??{},labels=Object.fromEntries(STRATEGIES);
+ return <section className="panel" id="strategy-forward"><div className="heading"><div><h2>V15.2 · Forward strategy evaluation</h2><p>M15 · persistent prospective research · {data?.version??'v15-r1'}</p></div><label>Cost <select value={cost} onChange={e=>setCost(Number(e.target.value))}>{[2,5,10].map(v=><option key={v} value={v}>{v} bps</option>)}</select></label></div>
+ <p role="status">{item?.error?'API unavailable':!data?'Loading':!ready?'Waiting for fresh worker heartbeat':words(monitor.status)} · {monitor?.available??'—'} / 40 verified candles minimum · heartbeat {stamp(monitor?.checked_at)}</p>
+ <div className="dc-table"><table><thead><tr>{['Strategy','Scanned','Matches','Selected','Pending','Unresolved','Completed','Positive rate','Expectancy bps','Profit factor','Drawdown bps'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{STRATEGIES.map(([id,label])=>{const r=records[id],m=r?.costs?.[cost];return <tr key={id}><td>{label}</td><td>{r?.scans??'—'}</td><td>{r?.matches??'—'}</td><td>{r?.selected??'—'}</td><td>{r?.pending??'—'}</td><td>{r?.unresolved??'—'}</td><td>{m?.n??'—'}</td><td>{pct(m?.win_rate)}</td><td>{fmt(m?.expectancy_bps)}</td><td>{fmt(m?.profit_factor)}</td><td>{fmt(m?.drawdown_bps)}</td></tr>})}</tbody></table></div>
+ <h3>Regime breakdown · 2 bps</h3><label>Strategy <select value={selected} onChange={e=>setSelected(e.target.value)}>{STRATEGIES.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
+ <div className="dc-table"><table><thead><tr><th>Regime</th><th>Completed</th><th>Positive rate</th><th>Expectancy bps</th></tr></thead><tbody>{Object.entries(records[selected]?.regimes??{}).map(([k,m])=><tr key={k}><td>{words(k)}</td><td>{m.n}</td><td>{pct(m.win_rate)}</td><td>{fmt(m.expectancy_bps)}</td></tr>)}</tbody></table></div>
+ <h3>Recent recorded patterns</h3><div className="dc-table"><table><thead><tr>{['Origin','Strategy','Conditions','Direction','Selection','Outcome','Net bps (2 cost)'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{(data?.recent??[]).map(r=><tr key={r.origin+r.strategy}><td>{stamp(r.origin)}</td><td>{labels[r.strategy]}</td><td>{r.pattern.passed}/5</td><td>{r.pattern.side}</td><td>{words(r.pattern.selection)}</td><td>{words(r.outcome?.status??(r.selected?'PENDING':'NOT_SELECTED'))}</td><td>{fmt(r.outcome?.net_bps)}</td></tr>)}</tbody></table></div>
+ <small>{data?.note??'Awaiting worker.'} Strategy regime labels are fixed V15 heuristics. Scores and returns are not probabilities or evidence of live profitability.</small></section>;
+}
 export default function DecisionCenter({onNavigate}){
  const chartPanel=useRef(null),[fullscreen,setFullscreen]=useState(false),[fullError,setFullError]=useState('');
  useEffect(()=>{const sync=()=>setFullscreen(document.fullscreenElement===chartPanel.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync)},[]);
@@ -342,6 +354,7 @@ export default function DecisionCenter({onNavigate}){
   <section className="panel"><h2>Market context · multiple timeframes</h2><div className="dc-grid">{Object.keys(frames).map(tf=>{const v=context(data(tf)?.bars??[],tf,now);return <Metric key={tf} label={tf} value={v.trend} detail={v.ready?'Slope '+fmt(v.slope)+' bps/bar':'Missing, stale or insufficient verified data'}/>})}</div><small>Context only; the M15 V11/V12 policy is not overridden by higher timeframes.</small></section>
   <StrategyIntelligence snapshot={s} now={now}/>
   <StrategyBacktest/>
+  <StrategyForward item={s.strategyForward} now={now}/>
   <section className="panel"><h2>Worker health and learning readiness</h2><div className="dc-grid">{[['source','Frozen RL source'],['v9','V9 · Price learning'],['v10','V10 · Direction learning'],['v11','V11 · Combined'],['v12','V12 · Paper setups']].map(([k,label])=><Metric key={k} label={label} value={health(s[k],now)} detail={'Heartbeat: '+stamp(data(k)?.monitor?.checked_at)}/>)}</div>
    <p>Source history: {source?.monitor?.available??'—'} / {source?.monitor?.required??40} consecutive candles · recorded origins {source?.recorded_origins??0}</p>
    <div className="dc-table"><table><thead><tr><th>Horizon</th><th>V9 completed / 30</th><th>V10 completed / 30</th><th>V11 recorded outcomes</th></tr></thead><tbody>{[1,2,3,4,5].map((h,i)=><tr key={h}><td>+{h*15}m</td><td>{n9[i]?.learned_n??'—'} / 30</td><td>{n10[i]?.learned_n??'—'} / 30</td><td>{v11?.horizons?.[i]?.completed??'—'}</td></tr>)}</tbody></table></div>
