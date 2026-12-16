@@ -1,4 +1,5 @@
 """Read-only V26 minute-origin forecasts and matched outcome diagnostics."""
+from math import ceil, isfinite
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
@@ -27,7 +28,7 @@ def performance(request):
         m=conn.execute("SELECT checked_at,payload FROM rolling_forecast_monitor WHERE id=1").fetchone()
         learning_exists=conn.execute("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='rolling_forecast_v1' AND column_name='learning')").fetchone()[0]
         extra="learning" if learning_exists else "NULL::jsonb"
-        rows=conn.execute("""SELECT origin,horizon,target,issued_at,reference,predictions,actual,"""+extra+"""
+        rows=conn.execute("""SELECT origin,horizon,target,issued_at,reference,predictions,actual,"""+extra+""",evaluated_at
           FROM rolling_forecast_v1 WHERE version=%s AND frame=%s ORDER BY origin DESC,horizon LIMIT 10000""",(VERSION,frame)).fetchall()
     if cadence=="5":rows=[r for r in rows if int(r[0].timestamp())%300==0]
     newest=rows[0][0] if rows else None
@@ -55,7 +56,8 @@ def performance(request):
             phase["ridge_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in ALL_MODELS}
     # Rank complete five-close paths using the same phase, targets and issued model artifact.
     # Reserve the entire forecast window to avoid overlapping outcome windows.
-    selection=dict(status="INSUFFICIENT_EVIDENCE",model=None,candidates=[],minimum_paths=30,minimum_dates=5)
+    selection=dict(status="INSUFFICIENT_EVIDENCE",model=None,candidates=[],minimum_paths=30,minimum_dates=5,paths=0,dates=0,preliminary_model=None,preliminary_minimum=10)
+    ranges={}
     if newest:
         phase=int(newest.timestamp())%FRAMES[frame]
         by_origin={}
@@ -68,7 +70,7 @@ def performance(request):
         def paths(keys):
             result=[];end=None
             for origin,group in sorted(by_origin.items(),reverse=True):
-                if len(group)!=5 or any(r[6] is None or any(k not in r[5] for k in keys) for r in group):continue
+                if len(group)!=5 or any(r[6] is None or r[8] is None or r[8]>latest[0]["issued_at"] or any(k not in r[5] for k in keys) for r in group):continue
                 if "ROLLING_RIDGE" in keys and (not live_artifact or any((r[7] or {}).get("ridge_artifact")!=live_artifact for r in group)):continue
                 if "ROLLING_LEARNED" in keys and any((r[7] or {}).get("n",0)<MIN_SAMPLES for r in group):continue
                 if end is not None and max(r[2] for r in group)>end:continue
@@ -79,7 +81,8 @@ def performance(request):
             if "ROLLING_LEARNED" in keys and any((r.get("learning") or {}).get("n",0)<MIN_SAMPLES for r in latest):continue
             common=paths(keys)
             days=len({g[0][0].date() for g in common})
-            if len(common)<30 or days<5:continue
+            if len(common)>selection.get("paths",0):selection.update(paths=len(common),dates=days)
+            if len(common)<10:continue
             baseline=stats([(r[5],r[6],r[4]) for g in common for r in g],"LAST_PRICE")
             candidates=[]
             for k in keys:
@@ -88,10 +91,37 @@ def performance(request):
                   eligible=bool(baseline["mae_bps"]>0 and z["mae_bps"]<=.99*baseline["mae_bps"] and z["direction_accuracy"]>=.5)))
             candidates.sort(key=lambda z:(z["mae_bps"],-z["direction_accuracy"],z["model"]))
             winner=next((z for z in candidates if z["eligible"]),None)
-            selection=dict(status="QUALIFIED_RESEARCH_MODEL" if winner else "NO_MODEL_BEATS_GATES",model=winner["model"] if winner else None,
+            qualified=len(common)>=30 and days>=5
+            result=dict(status=("QUALIFIED_RESEARCH_MODEL" if winner else "NO_MODEL_BEATS_GATES") if qualified else "INSUFFICIENT_EVIDENCE",model=winner["model"] if winner and qualified else None,preliminary_model=winner["model"] if winner else None,preliminary_minimum=10,
               candidates=candidates,paths=len(common),dates=days,baseline_mae_bps=baseline["mae_bps"],minimum_paths=30,minimum_dates=5,
               phase=phase//60,origin=newest,cohort=keys)
-            break
+            if qualified:selection=result;break
+            if not selection.get("candidates") or result["paths"]>selection["paths"]:selection=result
+        # Empirical symmetric close-error ranges, using only outcomes evaluated before issuance.
+        # The current Ridge artifact and ensemble warmup state must match.
+        for live in latest:
+            h=live["horizon"]
+            ranges[str(h)]={}
+            for k,p in live["predictions"].items():
+                if k not in ALL_MODELS or not isfinite(p) or p<=0:continue
+                errors=[]; evidence=[]; end=None
+                for origin,group in sorted(by_origin.items(),reverse=True):
+                    row=next((r for r in group if r[1]==h),None)
+                    if not row or row[6] is None or k not in row[5] or row[2]>=live["issued_at"]:continue
+                    if k==RIDGE_KEY and (not live_artifact or (row[7] or {}).get("ridge_artifact")!=live_artifact):continue
+                    if k==KEY and (((row[7] or {}).get("n",0)>=MIN_SAMPLES)!=((live.get("learning") or {}).get("n",0)>=MIN_SAMPLES)):continue
+                    if end is not None and row[2]>end:continue
+                    # Evaluation timestamp is read below; do not calibrate on late arrivals.
+                    if row[8] is None or row[8]>live["issued_at"]:continue
+                    errors.append(abs(row[6]-row[5][k])/row[4])
+                    evidence.append((row[5],row[6],row[4]));end=origin
+                    if len(errors)>=120:break
+                n=len(errors)
+                result=dict(n=n,minimum=30,nominal_level=.8,accuracy=stats(evidence,k))
+                if n>=30:
+                    q=sorted(errors)[min(n-1,ceil(.8*(n+1))-1)]*live["reference"]
+                    result.update(lower=max(0,p-q),upper=p+q)
+                ranges[str(h)][k]=result
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
@@ -102,5 +132,5 @@ def performance(request):
             if len(recent)==20:break
         review[str(h)]=list(reversed(recent))
     return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,cadence_minutes=int(cadence),monitor=dict(m[1],checked_at=m[0]) if m else None,
-        latest=latest,stats=output,review=review,selection=selection,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
+        latest=latest,stats=output,review=review,selection=selection,ranges=ranges,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
         note="Five aligned timeframe closes, refreshed at verified M1 origins. Includes dedicated rolling Ridge shadow predictions when an eligible artifact exists; standard Ridge and DQN unchanged. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
