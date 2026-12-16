@@ -6,6 +6,7 @@ from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
 from assistant.rolling_ridge import KEY as RIDGE_KEY,forecast as ridge_forecast
 from assistant.rolling_regime import classify
+from assistant.rolling_ranges import calibrate
 from assistant.rolling_bias import KEY as BIAS_KEY,correct as correct_bias
 from assistant.rolling_regime_ensemble import KEY as REGIME_KEY,select as select_regime
 from assistant.rolling_horizon import KEY as HORIZON_KEY,choose as choose_horizon
@@ -86,6 +87,7 @@ def cycle():
             price,decision=correct_bias(r["predictions"],r["learning"],evidence)
             r["predictions"][BIAS_KEY]=price
             r["learning"]["bias_correction"]=decision
+            r["learning"]["issued_ranges"]=calibrate(r["predictions"],history[-1]["close"],r["learning"],evidence)
         issued=conn.execute("SELECT clock_timestamp()").fetchone()[0]
         if not o<=issued<o+timedelta(seconds=60):monitor(conn,"MISSED_ISSUE_WINDOW",**info);return
         for frame,r in rows:
