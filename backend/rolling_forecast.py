@@ -1,5 +1,6 @@
 """Read-only V26 minute-origin forecasts and matched outcome diagnostics."""
 from math import ceil, isfinite
+from assistant.rolling_ranges import coverage, VERSION as RANGE_VERSION
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from assistant.timescale_store import connection
@@ -130,6 +131,11 @@ def performance(request):
                 if n>=30:
                     q=sorted(errors)[min(n-1,ceil(.8*(n+1))-1)]*live["reference"]
                     result.update(lower=max(0,p-q),upper=p+q)
+                stored=(live.get("learning") or {}).get("issued_ranges",{}).get(k)
+                if stored is not None:
+                    result=dict(stored,accuracy=result["accuracy"],recorded_at_issuance=True)
+                else:
+                    result["recorded_at_issuance"]=False
                 ranges[str(h)][k]=result
     # Composite policy scored prospectively, against the same recorded baseline outcomes.
     for entry in output:
@@ -160,6 +166,12 @@ def performance(request):
             subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
             phase["bias_matched"]=bias_metrics(subset)
             phase["bias_active_matched"]=bias_metrics(active(subset))
+    coverage_stats=[]
+    for h in range(1,6):
+        group=[r for r in rows if r[1]==h]
+        phases=sorted({int(r[0].timestamp())%FRAMES[frame]//60 for r in group})
+        coverage_stats.append(dict(horizon=h,models={k:coverage(group,k) for k in ALL_MODELS},
+            phases=[dict(minute_phase=p,models={k:coverage([r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==p],k) for k in ALL_MODELS}) for p in phases]))
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
@@ -170,5 +182,5 @@ def performance(request):
             if len(recent)==20:break
         review[str(h)]=list(reversed(recent))
     return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,cadence_minutes=int(cadence),monitor=dict(m[1],checked_at=m[0]) if m else None,
-        latest=latest,stats=output,review=review,selection=selection,ranges=ranges,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
+        latest=latest,stats=output,review=review,selection=selection,ranges=ranges,coverage=coverage_stats,range_version=RANGE_VERSION,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
         note="Five aligned timeframe closes, refreshed at verified M1 origins. Includes dedicated rolling Ridge shadow predictions when an eligible artifact exists; standard Ridge and DQN unchanged. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
