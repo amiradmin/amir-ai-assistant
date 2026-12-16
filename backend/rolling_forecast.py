@@ -53,6 +53,45 @@ def performance(request):
         for phase in entry["phases"]:
             subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
             phase["ridge_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in ALL_MODELS}
+    # Rank complete five-close paths using the same phase, targets and issued model artifact.
+    # Reserve the entire forecast window to avoid overlapping outcome windows.
+    selection=dict(status="INSUFFICIENT_EVIDENCE",model=None,candidates=[],minimum_paths=30,minimum_dates=5)
+    if newest:
+        phase=int(newest.timestamp())%FRAMES[frame]
+        by_origin={}
+        for r in rows:
+            if int(r[0].timestamp())%FRAMES[frame]==phase:by_origin.setdefault(r[0],[]).append(r)
+        live_keys=[k for k in ALL_MODELS if k!="LAST_PRICE" and len(latest)==5 and all(k in r["predictions"] for r in latest)]
+        live_artifact=(latest[0].get("learning") or {}).get("ridge_artifact") if latest else None
+        # First use a common cohort of all available experts; optional models with little
+        # forward evidence must not block comparison of the established experts.
+        def paths(keys):
+            result=[];end=None
+            for origin,group in sorted(by_origin.items(),reverse=True):
+                if len(group)!=5 or any(r[6] is None or any(k not in r[5] for k in keys) for r in group):continue
+                if "ROLLING_RIDGE" in keys and (not live_artifact or any((r[7] or {}).get("ridge_artifact")!=live_artifact for r in group)):continue
+                if "ROLLING_LEARNED" in keys and any((r[7] or {}).get("n",0)<MIN_SAMPLES for r in group):continue
+                if end is not None and max(r[2] for r in group)>end:continue
+                result.append(group);end=origin
+            return result
+        for keys in (live_keys,[k for k in live_keys if k not in ("ROLLING_RIDGE","ROLLING_LEARNED")]):
+            if not keys:continue
+            if "ROLLING_LEARNED" in keys and any((r.get("learning") or {}).get("n",0)<MIN_SAMPLES for r in latest):continue
+            common=paths(keys)
+            days=len({g[0][0].date() for g in common})
+            if len(common)<30 or days<5:continue
+            baseline=stats([(r[5],r[6],r[4]) for g in common for r in g],"LAST_PRICE")
+            candidates=[]
+            for k in keys:
+                z=stats([(r[5],r[6],r[4]) for g in common for r in g],k)
+                candidates.append(dict(model=k,mae_bps=z["mae_bps"],direction_accuracy=z["direction_accuracy"],
+                  eligible=bool(baseline["mae_bps"]>0 and z["mae_bps"]<=.99*baseline["mae_bps"] and z["direction_accuracy"]>=.5)))
+            candidates.sort(key=lambda z:(z["mae_bps"],-z["direction_accuracy"],z["model"]))
+            winner=next((z for z in candidates if z["eligible"]),None)
+            selection=dict(status="QUALIFIED_RESEARCH_MODEL" if winner else "NO_MODEL_BEATS_GATES",model=winner["model"] if winner else None,
+              candidates=candidates,paths=len(common),dates=days,baseline_mae_bps=baseline["mae_bps"],minimum_paths=30,minimum_dates=5,
+              phase=phase//60,origin=newest,cohort=keys)
+            break
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
@@ -63,5 +102,5 @@ def performance(request):
             if len(recent)==20:break
         review[str(h)]=list(reversed(recent))
     return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,cadence_minutes=int(cadence),monitor=dict(m[1],checked_at=m[0]) if m else None,
-        latest=latest,stats=output,review=review,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
+        latest=latest,stats=output,review=review,selection=selection,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
         note="Five aligned timeframe closes, refreshed at verified M1 origins. Includes dedicated rolling Ridge shadow predictions when an eligible artifact exists; standard Ridge and DQN unchanged. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
