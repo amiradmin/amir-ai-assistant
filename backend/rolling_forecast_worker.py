@@ -5,6 +5,7 @@ from psycopg.types.json import Jsonb
 from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
 from assistant.rolling_ridge import KEY as RIDGE_KEY,forecast as ridge_forecast
+from assistant.rolling_regime import classify
 from assistant.rolling_ensemble import KEY,WINDOW as LEARN_WINDOW,weights,blend
 SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
  version TEXT NOT NULL,frame TEXT NOT NULL CHECK(frame IN ('M5','M15')),
@@ -46,6 +47,7 @@ def cycle():
         o=datetime.fromtimestamp(origin,timezone.utc)
         count=conn.execute("SELECT count(*) FROM rolling_forecast_v1 WHERE version=%s AND origin=%s",(VERSION,o)).fetchone()[0]
         if count:monitor(conn,"RECORDED" if count==10 else "INCOMPLETE_COHORT",**info);return
+        regime=classify(history)
         rows=[(frame,r) for frame,step in FRAMES.items() for r in predict(history,origin,step)]
         # Only outcomes known by the decision cutoff, strictly earlier origins.
         # A fixed phase/horizon has one origin per target, reducing duplicate labels.
@@ -57,7 +59,7 @@ def cycle():
               ORDER BY origin DESC LIMIT %s""",(VERSION,frame,r["horizon"],o,cutoff,FRAMES[frame],origin%FRAMES[frame],LEARN_WINDOW)).fetchall()
             w=weights(history_rows)
             r["predictions"][KEY]=blend(r["predictions"],w)
-            r["learning"]=dict(n=len(history_rows),weights=w,phase=origin%FRAMES[frame]//60,cutoff=cutoff.isoformat())
+            r["learning"]=dict(regime=regime,n=len(history_rows),weights=w,phase=origin%FRAMES[frame]//60,cutoff=cutoff.isoformat())
         if conn.execute("SELECT to_regclass('rolling_ridge_artifact')").fetchone()[0]:
             artifact=conn.execute("SELECT artifact_id,payload FROM rolling_ridge_artifact WHERE created_at<=%s ORDER BY created_at DESC LIMIT 1",(o,)).fetchone()
             if artifact and artifact[1]["data_end"]<=origin:
