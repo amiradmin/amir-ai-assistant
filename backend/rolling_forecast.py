@@ -8,7 +8,8 @@ from backend.kalman_rl_forward import stats
 from assistant.rolling_ensemble import KEY,MIN_SAMPLES
 from assistant.rolling_ridge import KEY as RIDGE_KEY
 from assistant.rolling_horizon import KEY as HORIZON_KEY
-ALL_MODELS=(*MODELS,KEY,RIDGE_KEY,HORIZON_KEY)
+from assistant.rolling_regime_ensemble import KEY as REGIME_KEY
+ALL_MODELS=(*MODELS,KEY,RIDGE_KEY,HORIZON_KEY,REGIME_KEY)
 
 @api_view(["GET"])
 def performance(request):
@@ -64,7 +65,7 @@ def performance(request):
         by_origin={}
         for r in rows:
             if int(r[0].timestamp())%FRAMES[frame]==phase:by_origin.setdefault(r[0],[]).append(r)
-        live_keys=[k for k in ALL_MODELS if k not in ("LAST_PRICE",HORIZON_KEY) and len(latest)==5 and all(k in r["predictions"] for r in latest)]
+        live_keys=[k for k in ALL_MODELS if k not in ("LAST_PRICE",HORIZON_KEY,REGIME_KEY) and len(latest)==5 and all(k in r["predictions"] for r in latest)]
         live_artifact=(latest[0].get("learning") or {}).get("ridge_artifact") if latest else None
         # First use a common cohort of all available experts; optional models with little
         # forward evidence must not block comparison of the established experts.
@@ -111,6 +112,7 @@ def performance(request):
                     if not row or row[6] is None or k not in row[5] or row[2]>=live["issued_at"]:continue
                     if k==RIDGE_KEY and (not live_artifact or (row[7] or {}).get("ridge_artifact")!=live_artifact):continue
                     if k==KEY and (((row[7] or {}).get("n",0)>=MIN_SAMPLES)!=((live.get("learning") or {}).get("n",0)>=MIN_SAMPLES)):continue
+                    if k==REGIME_KEY and ((row[7] or {}).get("regime_ensemble") or {}).get("status")!=((live.get("learning") or {}).get("regime_ensemble") or {}).get("status"):continue
                     if end is not None and row[2]>end:continue
                     # Evaluation timestamp is read below; do not calibrate on late arrivals.
                     if row[8] is None or row[8]>live["issued_at"]:continue
@@ -130,6 +132,16 @@ def performance(request):
         for phase in entry["phases"]:
             subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
             phase["horizon_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in (HORIZON_KEY,"LAST_PRICE")}
+    for entry in output:
+        group=[r for r in rows if r[1]==entry["horizon"] and r[6] is not None and REGIME_KEY in r[5]]
+        def regime_metrics(g):
+            return {k:stats([(r[5],r[6],r[4]) for r in g],k) for k in (REGIME_KEY,KEY,"LAST_PRICE")}
+        entry["regime_matched"]=regime_metrics(group)
+        entry["regime_active_matched"]=regime_metrics([r for r in group if ((r[7] or {}).get("regime_ensemble") or {}).get("status")=="REGIME_ADAPTIVE"])
+        for phase in entry["phases"]:
+            subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
+            phase["regime_matched"]=regime_metrics(subset)
+            phase["regime_active_matched"]=regime_metrics([r for r in subset if ((r[7] or {}).get("regime_ensemble") or {}).get("status")=="REGIME_ADAPTIVE"])
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
