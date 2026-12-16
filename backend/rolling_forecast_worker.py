@@ -6,6 +6,7 @@ from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
 from assistant.rolling_ridge import KEY as RIDGE_KEY,forecast as ridge_forecast
 from assistant.rolling_regime import classify
+from assistant.rolling_regime_ensemble import KEY as REGIME_KEY,select as select_regime
 from assistant.rolling_horizon import KEY as HORIZON_KEY,choose as choose_horizon
 from assistant.rolling_ensemble import KEY,WINDOW as LEARN_WINDOW,weights,blend
 SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
@@ -78,6 +79,9 @@ def cycle():
             price,decision=choose_horizon(r["predictions"],r["learning"],evidence)
             r["predictions"][HORIZON_KEY]=price
             r["learning"]["horizon_selector"]=decision
+            price,decision=select_regime(r["predictions"],r["learning"],evidence)
+            r["predictions"][REGIME_KEY]=price
+            r["learning"]["regime_ensemble"]=decision
         issued=conn.execute("SELECT clock_timestamp()").fetchone()[0]
         if not o<=issued<o+timedelta(seconds=60):monitor(conn,"MISSED_ISSUE_WINDOW",**info);return
         for frame,r in rows:
