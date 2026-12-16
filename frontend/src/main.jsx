@@ -48,13 +48,28 @@ function Candle({b,x,y,width,forecast=false}){
  <rect x={x-width/2} y={Math.min(y(b.open),y(b.close))} width={width} height={Math.max(1.8,Math.abs(y(b.close)-y(b.open)))} fill={c} fillOpacity={forecast?.65:1} stroke={c} strokeDasharray={forecast?'3 2':undefined}/></g>
 }
 function Chart({bars,forecast,quote,step}){
+ const [cursor,setCursor]=useState(null),[copy,setCopy]=useState('');
+ useEffect(()=>{setCursor(null);setCopy('')},[step]);
  const history=bars.slice(-48),projected=forecast?.projected??[],last=history.at(-1);
  if(!last)return <div className="empty">Waiting for MT5 candle history…</div>;
  const values=[...history.flatMap(b=>[b.low,b.high]),...projected.flatMap(b=>[b.open,b.close]),quote?.bid].filter(positive);
  const min=Math.min(...values),max=Math.max(...values),pad=Math.max(.2,(max-min)*.08),lo=min-pad,hi=max+pad;
  const left=14,right=1080,top=32,bottom=430,split=810,dx=(split-left)/history.length,fx=(right-split)/5;
  const y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- return <svg className="market-chart" viewBox="0 0 1160 480" role="img" aria-label="Recent real gold candles and five projected candle closes">
+ function point(e){
+  const svg=e.currentTarget, matrix=svg.getScreenCTM();if(!matrix)return null;
+  const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+  const q=p.matrixTransform(matrix.inverse());
+  return q.x>=left&&q.x<=right&&q.y>=top&&q.y<=bottom?{x:q.x,y:q.y}:null;
+ }
+ const priceAt=p=>hi-(p.y-top)/(bottom-top)*(hi-lo);
+ async function copyPrice(e){
+  const p=point(e);if(!p)return;
+  const value=fmt(priceAt(p));setCursor(p);
+  try{await navigator.clipboard.writeText(value);setCopy('Copied '+value+' to clipboard')}
+  catch{setCopy('Clipboard unavailable · price '+value)}
+ }
+ return <><svg className="market-chart" viewBox="0 0 1160 480" role="img" aria-label="Recent real gold candles and five projected candle closes. Move pointer for crosshair; click to copy price." style={{cursor:'crosshair'}} onPointerMove={e=>setCursor(point(e))} onPointerLeave={()=>setCursor(null)} onPointerCancel={()=>setCursor(null)} onClick={copyPrice}>
  <rect x={split} y="14" width={right-split} height={bottom-14} rx="5" fill="#192b3b"/>
  <text x={left} y="19" className="chart-label">CLOSED MARKET CANDLES</text><text x={split+12} y="29" className="chart-label">NEXT 5 CLOSES</text>
  {[0,1,2,3,4,5].map(i=>{const p=hi-(hi-lo)*i/5;return <g key={i}><line x1={left} x2={right} y1={y(p)} y2={y(p)} stroke="#2b3848"/><text x={right+9} y={y(p)+4} className="axis">{fmt(p)}</text></g>})}
@@ -63,7 +78,14 @@ function Chart({bars,forecast,quote,step}){
  {quote&&<g><line x1={left} x2={right} y1={y(quote.bid)} y2={y(quote.bid)} stroke="#2dd4a4" strokeDasharray="4 4"/><text x={right+9} y={y(quote.bid)-5} fill="#2dd4a4" fontSize="12">{fmt(quote.bid)}</text></g>}
  {projected.map((b,i)=><g key={b.target}><Candle b={b} x={split+(i+.5)*fx} y={y} width={fx*.47} forecast/><text x={split+(i+.5)*fx} y="449" textAnchor="middle" className="axis">+{i+1}</text><text x={split+(i+.5)*fx} y="466" textAnchor="middle" className="axis">{clock(b.target)}</text></g>)}
  {!forecast&&<text x={split+(right-split)/2} y="230" textAnchor="middle" className="axis">Waiting for fresh forecast</text>}
- </svg>
+ {cursor&&<g pointerEvents="none">
+ <line x1={left} x2={right} y1={cursor.y} y2={cursor.y} stroke="#cbd5e1" strokeDasharray="4 4" opacity=".85"/>
+ <line x1={cursor.x} x2={cursor.x} y1={top} y2={bottom} stroke="#cbd5e1" strokeDasharray="4 4" opacity=".85"/>
+ <circle cx={cursor.x} cy={cursor.y} r="3" fill="#e8eef6"/>
+ <rect x={right+3} y={cursor.y-12} width="76" height="24" rx="4" fill="#d6e8fa"/>
+ <text x={right+41} y={cursor.y+4} textAnchor="middle" fill="#10243a" fontSize="12" fontWeight="700">{fmt(priceAt(cursor))}</text>
+ </g>}
+ </svg><p role="status" style={{minHeight:22}}>{copy||'Move the crosshair to a price · Click the chart to copy that price'}</p></>
 }
 function App(){
  const [tf,setTf]=useState(()=>{try{return localStorage.getItem('simple-timeframe')==='M15'?'M15':'M5'}catch{return 'M5'}});
