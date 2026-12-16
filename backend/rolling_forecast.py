@@ -7,7 +7,8 @@ from assistant.rolling_forecast import VERSION,FRAMES,MODELS
 from backend.kalman_rl_forward import stats
 from assistant.rolling_ensemble import KEY,MIN_SAMPLES
 from assistant.rolling_ridge import KEY as RIDGE_KEY
-ALL_MODELS=(*MODELS,KEY,RIDGE_KEY)
+from assistant.rolling_horizon import KEY as HORIZON_KEY
+ALL_MODELS=(*MODELS,KEY,RIDGE_KEY,HORIZON_KEY)
 
 @api_view(["GET"])
 def performance(request):
@@ -63,7 +64,7 @@ def performance(request):
         by_origin={}
         for r in rows:
             if int(r[0].timestamp())%FRAMES[frame]==phase:by_origin.setdefault(r[0],[]).append(r)
-        live_keys=[k for k in ALL_MODELS if k!="LAST_PRICE" and len(latest)==5 and all(k in r["predictions"] for r in latest)]
+        live_keys=[k for k in ALL_MODELS if k not in ("LAST_PRICE",HORIZON_KEY) and len(latest)==5 and all(k in r["predictions"] for r in latest)]
         live_artifact=(latest[0].get("learning") or {}).get("ridge_artifact") if latest else None
         # First use a common cohort of all available experts; optional models with little
         # forward evidence must not block comparison of the established experts.
@@ -122,6 +123,13 @@ def performance(request):
                     q=sorted(errors)[min(n-1,ceil(.8*(n+1))-1)]*live["reference"]
                     result.update(lower=max(0,p-q),upper=p+q)
                 ranges[str(h)][k]=result
+    # Composite policy scored prospectively, against the same recorded baseline outcomes.
+    for entry in output:
+        group=[r for r in rows if r[1]==entry["horizon"] and r[6] is not None and HORIZON_KEY in r[5]]
+        entry["horizon_matched"]={k:stats([(r[5],r[6],r[4]) for r in group],k) for k in (HORIZON_KEY,"LAST_PRICE")}
+        for phase in entry["phases"]:
+            subset=[r for r in group if int(r[0].timestamp())%FRAMES[frame]//60==phase["minute_phase"]]
+            phase["horizon_matched"]={k:stats([(r[5],r[6],r[4]) for r in subset],k) for k in (HORIZON_KEY,"LAST_PRICE")}
     review={}
     for h in range(1,6):
         group=[r for r in rows if r[1]==h and r[6] is not None]
