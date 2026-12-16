@@ -11,6 +11,8 @@ ALL_MODELS=(*MODELS,KEY,RIDGE_KEY)
 @api_view(["GET"])
 def performance(request):
     frame=request.query_params.get("timeframe","M5")
+    cadence=request.query_params.get("cadence","1")
+    if cadence not in ("1","5"):return Response({"detail":"cadence must be 1 or 5"},status=422)
     if frame not in FRAMES:return Response({"detail":"M5 and M15 only"},status=422)
     with connection() as conn:
         if not all(conn.execute("SELECT to_regclass(%s)",(t,)).fetchone()[0] for t in ("rolling_forecast_v1","rolling_forecast_monitor")):
@@ -27,6 +29,7 @@ def performance(request):
         extra="learning" if learning_exists else "NULL::jsonb"
         rows=conn.execute("""SELECT origin,horizon,target,issued_at,reference,predictions,actual,"""+extra+"""
           FROM rolling_forecast_v1 WHERE version=%s AND frame=%s ORDER BY origin DESC,horizon LIMIT 10000""",(VERSION,frame)).fetchall()
+    if cadence=="5":rows=[r for r in rows if int(r[0].timestamp())%300==0]
     newest=rows[0][0] if rows else None
     latest=[dict(zip(("origin","horizon","target","issued_at","reference","predictions","actual","learning"),r)) for r in rows if r[0]==newest]
     output=[]
@@ -59,6 +62,6 @@ def performance(request):
             seen.add(r[2]);recent.append(dict(zip(("origin","horizon","target","issued_at","reference","predictions","actual","learning"),r)))
             if len(recent)==20:break
         review[str(h)]=list(reversed(recent))
-    return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,monitor=dict(m[1],checked_at=m[0]) if m else None,
+    return Response(dict(status="RESEARCH_ONLY",version=VERSION,timeframe=frame,cadence_minutes=int(cadence),monitor=dict(m[1],checked_at=m[0]) if m else None,
         latest=latest,stats=output,review=review,ridge=ridge,learning_minimum=MIN_SAMPLES,recorded_origins=len({r[0] for r in rows}),pending=sum(r[6] is None for r in rows),
         note="Five aligned timeframe closes, refreshed at verified M1 origins. Includes dedicated rolling Ridge shadow predictions when an eligible artifact exists; standard Ridge and DQN unchanged. Overlapping observations are descriptive only; phase groups separate different time-to-target. Latest 2000 origins. No backfill or trading decisions."))
