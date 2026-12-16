@@ -6,6 +6,7 @@ from assistant.timescale_store import connection
 from assistant.rolling_forecast import VERSION,FRAMES,MIN_BARS,WINDOW,tail,predict
 from assistant.rolling_ridge import KEY as RIDGE_KEY,forecast as ridge_forecast
 from assistant.rolling_regime import classify
+from assistant.rolling_horizon import KEY as HORIZON_KEY,choose as choose_horizon
 from assistant.rolling_ensemble import KEY,WINDOW as LEARN_WINDOW,weights,blend
 SCHEMA="""CREATE TABLE IF NOT EXISTS rolling_forecast_v1(
  version TEXT NOT NULL,frame TEXT NOT NULL CHECK(frame IN ('M5','M15')),
@@ -69,6 +70,14 @@ def cycle():
                         r["predictions"][RIDGE_KEY]=p
                         r["learning"]["ridge_artifact"]=artifact[0]
                 except (ValueError,KeyError,ArithmeticError):logging.exception("Rolling Ridge inference unavailable")
+        for frame,r in rows:
+            evidence=conn.execute("""SELECT origin,target,predictions,actual,reference,learning FROM rolling_forecast_v1
+              WHERE version=%s AND frame=%s AND horizon=%s AND origin<%s AND target<=%s
+              AND actual IS NOT NULL AND evaluated_at<=%s AND MOD(EXTRACT(EPOCH FROM origin)::bigint,%s)=%s
+              ORDER BY origin DESC LIMIT 2000""",(VERSION,frame,r["horizon"],o,cutoff,cutoff,FRAMES[frame],origin%FRAMES[frame])).fetchall()
+            price,decision=choose_horizon(r["predictions"],r["learning"],evidence)
+            r["predictions"][HORIZON_KEY]=price
+            r["learning"]["horizon_selector"]=decision
         issued=conn.execute("SELECT clock_timestamp()").fetchone()[0]
         if not o<=issued<o+timedelta(seconds=60):monitor(conn,"MISSED_ISSUE_WINDOW",**info);return
         for frame,r in rows:
